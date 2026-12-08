@@ -1,8 +1,8 @@
 # Open Action Protocol, version 1 (draft)
 
-*Actions over MCP.*
+*Two-way actions over MCP.*
 
-> **The agent-to-business standard.** An open, post-quantum way for AI agents to act with any business — read its knowledge, use its tools, buy, book, track, built on the Model Context Protocol.
+> **The agent-to-business standard, both ways.** An open, post-quantum way for AI agents to act with any business, and for the business to answer back on its own — read its knowledge, use its tools, buy, book, track, built on the Model Context Protocol.
 
 - **Status:** draft 1, 2026-12-08. First implementations: the Sefid assistant (agent) and an online bookshop (business).
 - **Builds on:** [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28). Open Action is an MCP **extension**, `io.github.sefiddev/open-action` (a reversed domain the authors control, as MCP asks of extension identifiers). It is never a fork: any MCP client can call a business's public tools as plain MCP.
@@ -72,6 +72,18 @@ A business publishes `https://<host>/.well-known/open-action.json`:
 - **Trust:** the agent pins the keys on first contact and accepts a change only when signed by a pinned key, or after the business's owner confirms it in the agent's panel.
 
 An agent publishes the same document. Its `notices` is where businesses send change notices (§8).
+
+### 3.1 Two ways
+
+Open Action is two-way. Every party publishes one signed document with its keys, and an `endpoint` when it serves. The same keys make it an agent when it calls and a business when it is called:
+
+- **The agent asks the business:** the assistant searches, fills a cart, places an order.
+- **The business tells the agent:** a payment went through, an order shipped, products changed, a message for the customer. These are the business calling the agent's own endpoint, as an agent itself, over its own sealed session.
+- **One identity, both ways:** a party is pinned once, by the first key of its document. The key it signs a handshake with as an agent is the key it signs its document with as a business.
+- **Who a caller is:** the agent finds a calling business by the `agent` URL of its `session.open`. That is the business's own discovery document, and it must be served over HTTPS from the host the agent already knows for that business. The host proves the first contact; the pinned key proves every one after it.
+- **Sessions are per direction:** each side opens its own session toward the other. A session is never reused the other way, so neither side's keys ever seal for the other.
+- **Notices (§8.2)** stay the light way to say «something changed». A tool on the other side's endpoint is the way to say what changed, with data.
+
 
 ## 4. Security: post-quantum first, never stuck
 

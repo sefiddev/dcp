@@ -15,5 +15,12 @@
   "require-dev": {
     "paragonie/pqcrypto_compat": "0.3.5"
   },
-  "autoload": { "files": ["src/Canon.php", "src/Crypto.php", "src/Server.php"] }
+  "autoload": {
+    "files": [
+      "src/Canon.php",
+      "src/Crypto.php",
+      "src/Server.php",
+      "src/Client.php"
+    ]
+  }
 }

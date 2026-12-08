@@ -134,6 +134,9 @@ type Server struct {
 	Knowledge Knowledge
 	Feed      Feed
 	Version   string
+	// Path is the endpoint's public path, which sealed messages are bound to, when a proxy in front rewrites it
+	// (default: the request's own path).
+	Path string
 	// AllowOrigins are the browser origins allowed to call (MCP: a present, unknown Origin is refused with 403).
 	AllowOrigins []string
 	Log          *slog.Logger
@@ -262,8 +265,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, rpcErr(nil, CodeSessionUnknown, "session unknown or expired"))
 		return
 	}
+	path := r.URL.Path
+	if s.Path != "" {
+		path = s.Path
+	}
 	t, _ := strconv.ParseInt(r.Header.Get("OA-Time"), 10, 64)
-	plain, err := sess.Open(r.Method, r.URL.Path, oacrypto.Sealed{Session: sid, Nonce: r.Header.Get("OA-Nonce"), Time: t, Body: body}, s.Replay, s.now())
+	plain, err := sess.Open(r.Method, path, oacrypto.Sealed{Session: sid, Nonce: r.Header.Get("OA-Nonce"), Time: t, Body: body}, s.Replay, s.now())
 	if err != nil {
 		s.log().Warn("open action: sealed message refused", "err", err)
 		writeJSON(w, rpcErr(nil, CodeSessionUnknown, "message refused"))
@@ -271,7 +278,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := s.handle(ctx, plain, sess, agent, "")
 	out, _ := json.Marshal(resp)
-	m, err := sess.Seal(r.Method, r.URL.Path, out, s.now())
+	m, err := sess.Seal(r.Method, path, out, s.now())
 	if err != nil {
 		writeJSON(w, rpcErr(nil, CodeSessionUnknown, "session expired"))
 		return
