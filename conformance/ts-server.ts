@@ -1,0 +1,41 @@
+// An Open Action business made with the TypeScript SDK, for the Go interop test (go test -tags interop ./oa).
+// Prints its port, then serves until killed. The agent's key comes from OA_AGENT_PUB / OA_AGENT_ALG.
+import { answer, done, Identity, KEMKey, limited, MemoryFeed, MemoryGuard, MemorySessions, needInput, OpenActionServer, PublicIdentity, refused, WELL_KNOWN } from "../ts/src/index.ts";
+
+const feed = new MemoryFeed();
+for (let i = 0; i < 5; i++) feed.put("product:1", "v" + i);
+feed.put("kb:shipping", "v4");
+let port = 0;
+const server = () => srv;
+const agentURL = "https://agent.example/.well-known/open-action.json";
+const hybrid = process.env.OA_HYBRID !== "0";
+let srv: OpenActionServer;
+const http = Bun.serve({
+  port: 0,
+  fetch: (req) => (new URL(req.url).pathname === WELL_KNOWN ? server().discovery() : server().fetch(req)),
+});
+port = http.port!;
+srv = new OpenActionServer({
+  name: "TS shop",
+  endpoint: `http://127.0.0.1:${port}/oa`,
+  host: `127.0.0.1:${port}`,
+  identity: Identity.generate(hybrid),
+  signKid: "s1",
+  kems: { k1: KEMKey.generate(hybrid) },
+  agents: (url) => (url === agentURL ? { sign: PublicIdentity.parse(process.env.OA_AGENT_ALG!, process.env.OA_AGENT_PUB!), pq: "preferred", hybrid: process.env.OA_AGENT_ALG === "ed25519+mldsa65" } : null),
+  sessions: new MemorySessions(),
+  replay: new MemoryGuard(),
+  feed,
+  knowledge: {
+    list: async () => ({ resources: [{ uri: "kb://shipping", name: "Shipping", mimeType: "text/markdown" }] }),
+    read: async (uri, ifVersion) => (uri !== "kb://shipping" ? null : ifVersion === "v4" ? { notModified: true } : { contents: [{ uri, mimeType: "text/markdown", text: "Sent in 2 days." }] }),
+  },
+  tools: [
+    { name: "products.search", meta: { public: true, read: true }, handle: (c) => answer(done("product-list@1", { products: [{ id: "1", title: String(c.args.q) }] }, { mode: "ttl", ttl: 60, scope: "public" })) },
+    { name: "cart.add", meta: { confirm: "none" }, handle: (c) => answer(Number(c.args.quantity) > 3 ? limited("cart@1", { rev: 2, who: c.identity?.phone ?? c.guest }, "3 added; more needs an inquiry.") : done("cart@1", { rev: 1, who: c.identity?.phone ?? c.guest })) },
+    { name: "addresses.add", meta: { signin: "yes" }, handle: (c) => (c.inputs?.postcode ? answer(done("address-list@1", { addresses: [] })) : needInput("postcode", "Postcode?", { type: "object", properties: { postcode: { type: "string" } } })) },
+    { name: "orders.list", meta: { signin: "yes" }, handle: () => answer(refused("refused", "No orders yet.")) },
+    { name: "boom", meta: {}, handle: () => { throw new Error("db down"); } },
+  ],
+});
+console.log(`PORT ${port}`);

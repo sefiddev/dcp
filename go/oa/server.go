@@ -1,0 +1,543 @@
+package oa
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sefiddev/open-action-protocol/go/oacrypto"
+)
+
+// MaxBody is the largest request body a server reads.
+const MaxBody = 1 << 20
+
+// Call is one tools/call as a handler sees it.
+type Call struct {
+	Name      string
+	Args      json.RawMessage
+	Inputs    map[string]json.RawMessage // answers to an earlier InputRequiredResult, by its keys ({"action","content"})
+	State     string                     // the requestState the server sent with it, echoed back
+	Identity  *Claims                    // the signed-in person, verified; nil for none
+	Guest     string                     // the guest cart handle, when there is no identity
+	IfVersion string                     // the version the agent holds, for a cheap re-check
+	Agent     string                     // the agent's discovery URL; "" for a plain public call
+	Meta      map[string]json.RawMessage
+}
+
+// Tool is one tool a server offers.
+type Tool struct {
+	Def    ToolDef
+	Meta   ToolMeta
+	Handle func(ctx context.Context, c *Call) (*CallResult, error)
+}
+
+// Answer wraps an envelope as a tools/call result, with the plain text MCP clients read.
+func Answer(e *Envelope) *CallResult {
+	return &CallResult{ResultType: ResultComplete, Content: []Content{{Type: "text", Text: e.Text()}}, StructuredContent: e, IsError: e.Status == StatusRefused}
+}
+
+// Knowledge is what a server offers as resources.
+type Knowledge interface {
+	List(ctx context.Context, cursor string) (ResourceList, error)
+	// Read gives the item, or notModified when ifVersion is still its version.
+	Read(ctx context.Context, uri, ifVersion string, agent string) (ReadResult, error)
+}
+
+// AgentInfo is what a server knows of an agent: its signing key and its post-quantum stance.
+type AgentInfo struct {
+	Sign   oacrypto.PublicIdentity
+	PQ     string
+	Hybrid bool
+	// Notices is where to send change notices.
+	Notices string
+}
+
+// Agents finds an agent by its discovery URL: pinned in config, or fetched and pinned on first contact.
+type Agents interface {
+	Agent(ctx context.Context, url string) (AgentInfo, error)
+}
+
+// StaticAgents is a fixed set of agents the business trusts, pinned in its config.
+type StaticAgents map[string]AgentInfo
+
+// Agent finds a pinned agent.
+func (s StaticAgents) Agent(_ context.Context, url string) (AgentInfo, error) {
+	a, ok := s[url]
+	if !ok {
+		return AgentInfo{}, errors.New("open action: unknown agent")
+	}
+	return a, nil
+}
+
+// Sessions keeps open sessions; a server with several instances keeps them in a shared store.
+type Sessions interface {
+	Put(ctx context.Context, st oacrypto.Stored, agent string) error
+	Get(ctx context.Context, sid string) (oacrypto.Stored, string, bool)
+}
+
+// MemorySessions is an in-process Sessions.
+type MemorySessions struct {
+	mu sync.Mutex
+	m  map[string]memSession
+}
+
+type memSession struct {
+	st    oacrypto.Stored
+	agent string
+}
+
+// Put keeps a session.
+func (m *MemorySessions) Put(_ context.Context, st oacrypto.Stored, agent string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.m == nil {
+		m.m = map[string]memSession{}
+	}
+	now := time.Now().Unix()
+	for k, v := range m.m {
+		if v.st.Expires < now {
+			delete(m.m, k)
+		}
+	}
+	m.m[st.ID] = memSession{st, agent}
+	return nil
+}
+
+// Get finds a session.
+func (m *MemorySessions) Get(_ context.Context, sid string) (oacrypto.Stored, string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.m[sid]
+	return s.st, s.agent, ok
+}
+
+// Server is an Open Action business endpoint.
+type Server struct {
+	Doc       Document // name, endpoint, pq, notices and profiles; keys are filled from Identity and KEMs
+	Host      string   // this business's host, the aud of identities
+	Identity  *oacrypto.Identity
+	KEMs      map[string]*oacrypto.KEMKey // by kid; the first published is Doc.Keys.KEM[0]
+	SignKID   string
+	Agents    Agents
+	Sessions  Sessions
+	Replay    oacrypto.ReplayGuard
+	Tools     []Tool
+	Knowledge Knowledge
+	Feed      Feed
+	Version   string
+	// AllowOrigins are the browser origins allowed to call (MCP: a present, unknown Origin is refused with 403).
+	AllowOrigins []string
+	Log          *slog.Logger
+	Now          func() time.Time
+
+	once    sync.Once
+	docBody []byte
+	docErr  error
+	byName  map[string]*Tool
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Server) log() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
+}
+
+func (s *Server) setup() {
+	s.once.Do(func() {
+		s.byName = map[string]*Tool{}
+		for i := range s.Tools {
+			t := &s.Tools[i]
+			if t.Def.Meta == nil {
+				t.Def.Meta = map[string]any{}
+			}
+			t.Def.Meta[Extension] = t.Meta
+			if t.Def.InputSchema == nil {
+				t.Def.InputSchema = json.RawMessage(`{"type":"object"}`)
+			}
+			s.byName[t.Def.Name] = t
+		}
+		if s.Doc.PQ == "" {
+			s.Doc.PQ = "preferred"
+		}
+		d := s.Doc
+		d.MCP = []string{MCPVersion}
+		d.Keys.Sign = []Key{{KID: s.SignKID, Alg: s.Identity.Public().Alg, Pub: s.Identity.Public().Encode()}}
+		d.Keys.KEM = nil
+		kids := make([]string, 0, len(s.KEMs))
+		for kid := range s.KEMs {
+			kids = append(kids, kid)
+		}
+		sort.Strings(kids)
+		for _, kid := range kids {
+			k := s.KEMs[kid]
+			d.Keys.KEM = append(d.Keys.KEM, Key{KID: kid, Alg: k.Public().Alg, Pub: k.Public().Encode()})
+		}
+		s.docBody, s.docErr = SignDocument(d, s.Identity, s.now())
+	})
+}
+
+// Discovery is the signed discovery document to serve at WellKnown.
+func (s *Server) Discovery() ([]byte, error) {
+	s.setup()
+	return s.docBody, s.docErr
+}
+
+// ServeDiscovery serves the discovery document.
+func (s *Server) ServeDiscovery(w http.ResponseWriter, _ *http.Request) {
+	body, err := s.Discovery()
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write(body)
+}
+
+// ServeHTTP is the endpoint: plain JSON-RPC for discovery, the handshake and public tools; sealed for the rest.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.setup()
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBody+1))
+	if err != nil || len(body) > MaxBody {
+		http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	ctx := r.Context()
+	if o := r.Header.Get("Origin"); o != "" && !slices.Contains(s.AllowOrigins, o) {
+		http.Error(w, "origin not allowed", http.StatusForbidden)
+		return
+	}
+	if r.Header.Get("Content-Type") != SealedType {
+		var probe struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(body, &probe) == nil && len(probe.ID) == 0 && strings.HasPrefix(probe.Method, "notifications/") {
+			w.WriteHeader(http.StatusAccepted) // a notification has no answer
+			return
+		}
+		resp := s.handle(ctx, body, nil, "", r.Header.Get("MCP-Protocol-Version"))
+		status := http.StatusOK
+		if resp.Error != nil {
+			switch resp.Error.Code {
+			case CodeParse, CodeInvalidRequest, CodeInvalidParams, CodeHeaderMismatch, CodeUnsupportedVersion:
+				status = http.StatusBadRequest
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+	sid := r.Header.Get("OA-Session")
+	st, agent, ok := s.Sessions.Get(ctx, sid)
+	var sess *oacrypto.Session
+	if ok {
+		sess, err = oacrypto.Load(st, s.now())
+	}
+	if !ok || err != nil {
+		writeJSON(w, rpcErr(nil, CodeSessionUnknown, "session unknown or expired"))
+		return
+	}
+	t, _ := strconv.ParseInt(r.Header.Get("OA-Time"), 10, 64)
+	plain, err := sess.Open(r.Method, r.URL.Path, oacrypto.Sealed{Session: sid, Nonce: r.Header.Get("OA-Nonce"), Time: t, Body: body}, s.Replay, s.now())
+	if err != nil {
+		s.log().Warn("open action: sealed message refused", "err", err)
+		writeJSON(w, rpcErr(nil, CodeSessionUnknown, "message refused"))
+		return
+	}
+	resp := s.handle(ctx, plain, sess, agent, "")
+	out, _ := json.Marshal(resp)
+	m, err := sess.Seal(r.Method, r.URL.Path, out, s.now())
+	if err != nil {
+		writeJSON(w, rpcErr(nil, CodeSessionUnknown, "session expired"))
+		return
+	}
+	writeSealed(w, m)
+}
+
+// SealedType is the content type of a sealed message.
+const SealedType = "application/oa-sealed"
+
+func writeSealed(w http.ResponseWriter, m oacrypto.Sealed) {
+	w.Header().Set("Content-Type", SealedType)
+	w.Header().Set("OA-Session", m.Session)
+	w.Header().Set("OA-Nonce", m.Nonce)
+	w.Header().Set("OA-Time", strconv.FormatInt(m.Time, 10))
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(m.Body)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func rpcErr(id json.RawMessage, code int, msg string) *Response {
+	return &Response{JSONRPC: "2.0", ID: id, Error: &RPCError{Code: code, Message: msg}}
+}
+
+func ok(id json.RawMessage, v any) *Response {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return rpcErr(id, CodeInternal, "internal error")
+	}
+	return &Response{JSONRPC: "2.0", ID: id, Result: b}
+}
+
+// mcpMethods are MCP's own; each request of them carries the protocol version and the client's capabilities in _meta.
+var mcpMethods = map[string]bool{"server/discover": true, "tools/list": true, "tools/call": true, "resources/list": true, "resources/read": true}
+
+// checkMeta applies MCP 2026-07-28's per-request rules (basic/versioning, streamable-http).
+func checkMeta(req Request, header string) *Response {
+	var p struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	var version string
+	if v, has := p.Meta[MetaProtocolVersion]; !has || json.Unmarshal(v, &version) != nil || version == "" {
+		// an older MCP client (initialize first, no per-request _meta) is served as such
+		if header == "" || slices.Contains(LegacyVersions, header) {
+			return nil
+		}
+		return rpcErr(req.ID, CodeInvalidParams, "_meta needs "+MetaProtocolVersion)
+	}
+	if c, has := p.Meta[MetaClientCapabilities]; !has || len(c) == 0 || c[0] != '{' {
+		return rpcErr(req.ID, CodeInvalidParams, "_meta needs "+MetaClientCapabilities)
+	}
+	if header != "" && header != version {
+		return rpcErr(req.ID, CodeHeaderMismatch, "MCP-Protocol-Version differs from _meta")
+	}
+	if version != MCPVersion {
+		e := rpcErr(req.ID, CodeUnsupportedVersion, "unsupported protocol version")
+		e.Error.Data = map[string]any{"supported": []string{MCPVersion}, "requested": version}
+		return e
+	}
+	return nil
+}
+
+// handle answers one JSON-RPC message; sess is nil for a plain (unsealed) one. header is the plain request's
+// MCP-Protocol-Version header ("" inside a sealed message, where only _meta counts).
+func (s *Server) handle(ctx context.Context, body []byte, sess *oacrypto.Session, agent, header string) *Response {
+	var req Request
+	if err := json.Unmarshal(body, &req); err != nil {
+		return rpcErr(nil, CodeParse, "parse error")
+	}
+	if req.JSONRPC != "2.0" || req.Method == "" {
+		return rpcErr(req.ID, CodeInvalidRequest, "invalid request")
+	}
+	if mcpMethods[req.Method] {
+		if bad := checkMeta(req, header); bad != nil {
+			return bad
+		}
+	}
+	sealed := sess != nil
+	switch req.Method {
+	case "ping":
+		return ok(req.ID, struct{}{})
+	case "initialize":
+		// older MCP revisions begin with initialize; answer in the client's revision when it is one we know
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		v := LegacyVersions[0]
+		if slices.Contains(LegacyVersions, p.ProtocolVersion) || p.ProtocolVersion == MCPVersion {
+			v = p.ProtocolVersion
+		}
+		d := s.discover().(map[string]any)
+		return ok(req.ID, map[string]any{"protocolVersion": v, "capabilities": d["capabilities"], "serverInfo": map[string]string{"name": s.Doc.Name, "version": s.Version}})
+	case "server/discover":
+		return ok(req.ID, s.discover())
+	case "oa/session.open":
+		return s.sessionOpen(ctx, req)
+	case "tools/list":
+		list := ToolList{ResultType: ResultComplete, Tools: []ToolDef{}, TTLMs: 3600_000, CacheScope: "public"}
+		for _, t := range s.Tools {
+			list.Tools = append(list.Tools, t.Def)
+		}
+		return ok(req.ID, list)
+	case "tools/call":
+		return s.call(ctx, req, sealed, agent)
+	case "resources/list", "resources/read":
+		if s.Knowledge == nil {
+			return rpcErr(req.ID, CodeNoMethod, "no knowledge")
+		}
+		return s.resources(ctx, req, agent)
+	case "oa/changes":
+		if s.Feed == nil {
+			return rpcErr(req.ID, CodeNoMethod, "no change feed")
+		}
+		if !sealed {
+			return rpcErr(req.ID, CodeSessionNeeded, "the change feed needs a sealed session")
+		}
+		var p struct {
+			Cursor string `json:"cursor"`
+			Limit  int    `json:"limit"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		page, err := s.Feed.Changes(ctx, p.Cursor, p.Limit)
+		if err != nil {
+			s.log().Error("open action: changes", "err", err)
+			return rpcErr(req.ID, CodeInternal, "changes unavailable")
+		}
+		page.ResultType = ResultComplete
+		return ok(req.ID, page)
+	}
+	return rpcErr(req.ID, CodeNoMethod, "method not found")
+}
+
+func (s *Server) discover() any {
+	return map[string]any{
+		"resultType":        ResultComplete,
+		"supportedVersions": []string{MCPVersion},
+		"capabilities": map[string]any{
+			"tools":      map[string]any{},
+			"resources":  map[string]any{},
+			"extensions": map[string]any{Extension: map[string]any{"version": "1", "profiles": s.Doc.Profiles, "pq": s.Doc.PQ, "changes": s.Feed != nil}},
+		},
+		"_meta":      map[string]any{MetaServerInfo: map[string]string{"name": s.Doc.Name, "version": s.Version}},
+		"ttlMs":      3600_000,
+		"cacheScope": "public",
+	}
+}
+
+func (s *Server) sessionOpen(ctx context.Context, req Request) *Response {
+	open, err := oacrypto.ParseOpenRequest(req.Params)
+	if err != nil {
+		return rpcErr(req.ID, CodeInvalidParams, "bad session.open")
+	}
+	kem, found := s.KEMs[open.KID]
+	if !found {
+		return rpcErr(req.ID, CodeRefused, "unknown kid")
+	}
+	if s.Agents == nil || s.Sessions == nil {
+		return rpcErr(req.ID, CodeRefused, "sessions are off")
+	}
+	a, err := s.Agents.Agent(ctx, open.Agent)
+	if err != nil {
+		return rpcErr(req.ID, CodeRefused, "unknown agent")
+	}
+	must, err := oacrypto.NeedHybrid(s.Doc.PQ, s.Identity.Hybrid() && kem.Hybrid(), a.PQ, a.Hybrid)
+	if err != nil {
+		return rpcErr(req.ID, CodeRefused, err.Error())
+	}
+	sess, ans, err := oacrypto.AcceptSession(s.Identity, kem, open, a.Sign, must, s.now())
+	if err != nil {
+		s.log().Warn("open action: session refused", "agent", open.Agent, "err", err)
+		return rpcErr(req.ID, CodeRefused, "session refused")
+	}
+	if err := s.Sessions.Put(ctx, sess.Store(), open.Agent); err != nil {
+		return rpcErr(req.ID, CodeInternal, "session store")
+	}
+	return ok(req.ID, ans)
+}
+
+func (s *Server) call(ctx context.Context, req Request, sealed bool, agent string) *Response {
+	var p CallParams
+	if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
+		return rpcErr(req.ID, CodeInvalidParams, "bad tools/call")
+	}
+	t, found := s.byName[p.Name]
+	if !found {
+		return rpcErr(req.ID, CodeInvalidParams, "unknown tool")
+	}
+	if !sealed && !t.Meta.Public {
+		return rpcErr(req.ID, CodeSessionNeeded, "this tool needs a sealed session")
+	}
+	c := &Call{Name: p.Name, Args: p.Arguments, Inputs: p.InputResponses, State: p.RequestState, Agent: agent, Meta: p.Meta}
+	if c.Args == nil {
+		c.Args = json.RawMessage(`{}`)
+	}
+	if m, has := p.Meta[Extension]; has {
+		var x struct {
+			IfVersion string `json:"ifVersion"`
+		}
+		_ = json.Unmarshal(m, &x)
+		c.IfVersion = x.IfVersion
+	}
+	if g, has := p.Meta[MetaGuest]; has {
+		_ = json.Unmarshal(g, &c.Guest)
+	}
+	if id, has := p.Meta[MetaIdentity]; has {
+		if !sealed {
+			return rpcErr(req.ID, CodeSessionNeeded, "an identity travels only sealed")
+		}
+		a, err := s.Agents.Agent(ctx, agent)
+		if err != nil {
+			return rpcErr(req.ID, CodeRefused, "unknown agent")
+		}
+		if c.Identity, err = VerifyClaims(id, a.Sign, s.Host, s.now()); err != nil {
+			return ok(req.ID, Answer(Needs(ReasonSignin, "The sign-in is not valid any more; sign in again.", nil)))
+		}
+	}
+	if t.Meta.Signin == "yes" && c.Identity == nil {
+		return ok(req.ID, Answer(Needs(ReasonSignin, "Sign in first.", nil)))
+	}
+	res, err := t.Handle(ctx, c)
+	if err != nil {
+		s.log().Error("open action: tool failed", "tool", p.Name, "err", err)
+		return ok(req.ID, Answer(Refused(ReasonBusy, "The shop did not answer; try again in a moment.")))
+	}
+	if res.StructuredContent != nil && len(res.Content) == 0 {
+		res.Content = []Content{{Type: "text", Text: res.StructuredContent.Text()}}
+		res.IsError = res.StructuredContent.Status == StatusRefused
+	}
+	if res.ResultType == "" {
+		res.ResultType = ResultComplete
+	}
+	return ok(req.ID, res)
+}
+
+func (s *Server) resources(ctx context.Context, req Request, agent string) *Response {
+	var p struct {
+		Cursor string                     `json:"cursor"`
+		URI    string                     `json:"uri"`
+		Meta   map[string]json.RawMessage `json:"_meta"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	if req.Method == "resources/list" {
+		list, err := s.Knowledge.List(ctx, p.Cursor)
+		if err != nil {
+			return rpcErr(req.ID, CodeInternal, "resources unavailable")
+		}
+		list.ResultType = ResultComplete
+		return ok(req.ID, list)
+	}
+	var x struct {
+		IfVersion string `json:"ifVersion"`
+	}
+	if m, has := p.Meta[Extension]; has {
+		_ = json.Unmarshal(m, &x)
+	}
+	res, err := s.Knowledge.Read(ctx, p.URI, x.IfVersion, agent)
+	if err != nil {
+		return rpcErr(req.ID, CodeInvalidParams, "no such resource")
+	}
+	res.ResultType = ResultComplete
+	return ok(req.ID, res)
+}
