@@ -9,8 +9,13 @@ Open Action lets AI agents act with businesses for people: search, cart, order, 
   - `oacrypto`: keys, the handshake, sealing, canonical JSON.
   - `oa`: discovery, the envelope, cache, the feed, notices, the server and the client.
 - **TypeScript SDK:** [`ts/`](ts). It runs on Bun or Node, uses `@noble/*`, and offers a fetch-style business endpoint.
+- **PHP SDK:** [`php/`](php). It runs on PHP 7.4 or later, with no framework, as a business endpoint.
+  - It is classic on any PHP.
+  - It is hybrid on PHP 8.1 or later with `paragonie/pqcrypto_compat`.
+  - A WordPress or WooCommerce plugin copies it in with `scripts/vendor-php.sh`.
 - **Conformance:** [`conformance/`](conformance).
-  - Vectors are made by the Go SDK and passed by both SDKs.
+  - Vectors are made by the Go SDK and passed by the TypeScript and PHP SDKs.
+  - A TypeScript business and a PHP business are each driven by the Go client on the real wire.
   - A TypeScript business is driven by the Go client on the real wire.
 
 ## Checks
@@ -21,6 +26,10 @@ cd go && go vet ./... && go test -race ./... && go test -tags interop ./oa
 
 ```bash
 cd ts && bun install && bun test && bunx tsc --noEmit
+```
+
+```bash
+cd php && composer install && php tests/vectors.php
 ```
 
 ```bash
