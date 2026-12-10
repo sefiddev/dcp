@@ -38,7 +38,7 @@ func table(args []string) {
 	dir := fs.String("dir", "results", "where the raw-*.csv files are")
 	_ = fs.Parse(args)
 	files, _ := filepath.Glob(filepath.Join(*dir, "raw-*.csv"))
-	sort.Strings(files)
+	sort.Sort(sort.Reverse(sort.StringSlice(files))) // the run with network delay first: it is the one that looks like the real world
 	for _, f := range files {
 		fh, err := os.Open(f)
 		if err != nil {

@@ -9,6 +9,20 @@
 One store (1,000 products, one Go process) behind each protocol; each protocol's server written from its own published spec; the same machine, the same TLS 1.3, the same network for all. The agent and the store sit in two network namespaces, with a set delay on the link between them. [How it was measured, and what it does not show](#how-it-was-measured).
 
 <!-- bench:start -->
+**Round trip 80 ms between the agent and the store.** Each cell: median ms · requests · bytes both ways (TLS included). n = 500 per cell; p95, p99 and store CPU in [`bench/results/summary-rtt80ms-20261210-1836.md`](bench/results/summary-rtt80ms-20261210-1836.md).
+
+| | DCP 1.0 | UCP REST | UCP REST signed | UCP MCP binding | ACP | MCP (official Go SDK) |
+|---|---|---|---|---|---|---|
+| First call, cold: connect, discover, one product | 343.02 · 2 · 24.2 kB | 323.18 · 2 · 5.7 kB | 323.43 · 2 · 5.9 kB | 323.25 · 2 · 6.4 kB | 323.20 · 2 · 5.1 kB | 646.93 · 6 · 6.4 kB |
+| Product lookup | 80.98 · 1 · 1.1 kB | 80.82 · 1 · 633 B | 81.15 · 1 · 734 B | 80.92 · 1 · 1.5 kB | n/a | 81.03 · 1 · 771 B |
+| Create checkout, 2 lines | 81.01 · 1 · 910 B | 80.94 · 1 · 914 B | 81.23 · 1 · 1.0 kB | 80.98 · 1 · 2.0 kB | 80.90 · 1 · 1.0 kB | 81.15 · 1 · 1.1 kB |
+| Set buyer and address | 87.42 · 1 · 6.4 kB | 80.90 · 1 · 1.2 kB | 81.20 · 1 · 1.3 kB | 80.95 · 1 · 2.4 kB | 80.91 · 1 · 1.2 kB | 81.16 · 1 · 1.3 kB |
+| **Whole way to ready-to-pay** (2 lines, buyer, address) | 93.05 · 1 · 6.6 kB | 161.78 · 2 · 2.1 kB | 162.44 · 2 · 2.3 kB | 161.96 · 2 · 4.4 kB | 161.85 · 2 · 2.3 kB | 162.28 · 2 · 2.3 kB |
+| Complete with payment | n/a | 80.89 · 1 · 1.2 kB | 81.25 · 1 · 1.3 kB | 80.96 · 1 · 2.3 kB | 80.94 · 1 · 1.3 kB | 81.14 · 1 · 1.1 kB |
+| Order status | 81.00 · 1 · 1.4 kB | 80.80 · 1 · 799 B | 81.08 · 1 · 896 B | n/a | n/a | 81.09 · 1 · 1.0 kB |
+| Store tells the agent (order update) | 80.85 | 80.89 | n/a | n/a | 80.65 | n/a |
+| Store tells an agent that has no endpoint | 81.02 | n/a | n/a | n/a | n/a | n/a |
+
 **No added delay (agent and store 0.04 ms apart).** Each cell: median ms · requests · bytes both ways (TLS included). n = 1000 per cell; p95, p99 and store CPU in [`bench/results/summary-rtt0ms-20261210-1747.md`](bench/results/summary-rtt0ms-20261210-1747.md).
 
 | | DCP 1.0 | UCP REST | UCP REST signed | UCP MCP binding | ACP | MCP (official Go SDK) |
@@ -23,16 +37,16 @@ One store (1,000 products, one Go process) behind each protocol; each protocol's
 | Store tells the agent (order update) | 0.22 | 0.33 | n/a | n/a | 0.09 | n/a |
 | Store tells an agent that has no endpoint | 0.29 | n/a | n/a | n/a | n/a | n/a |
 
-*The same run with 80 ms of round trip between the agent and the store (500 per cell) is being measured; its table and raw data are added here when it finishes.*
 <!-- bench:end -->
 
 **What the numbers say, without spin**
 
-- **On a real network, round trips are the cost.** A cart of two lines with the buyer and the address, ready to pay, is 1 request with DCP where UCP, ACP and MCP take 2. The first useful answer takes 2 requests, the same as UCP and ACP and a third of plain MCP's 6, and a post-quantum session is open when it arrives.
+- **On a real network, round trips are the cost.** A cart of two lines with the buyer and the address, ready to pay, is 1 request with DCP where UCP, ACP and MCP take 2: with 80 ms between the agent and the store, 93 ms against 162 ms. The first useful answer takes 343 ms: 20 ms behind UCP and ACP (323 ms), 304 ms ahead of plain MCP (647 ms, 6 requests), and a post-quantum session is open when it arrives.
+- **Everything that is one request is the same 81 ms for everyone.** At 80 ms the protocols' own costs disappear into the network; only the number of round trips shows.
 - **With no network delay, DCP is not the fastest at anything.** UCP without its optional signatures is. DCP encrypts and authenticates every message; UCP with its RFC 9421 signatures (which authenticate and do not encrypt) is slower than DCP at the median on product lookup and create checkout, level with it on order status, and faster wherever DCP makes a post-quantum signature: the two rows below, and so the whole-journey row at zero delay.
 - **Where DCP is slower, and why:**
-  - *The first call* costs about 24 kB and 3 ms more than the others' 5 to 6 kB: one hybrid post-quantum signature (ML-DSA-65 is 3.3 kB) and one signed document with two post-quantum keys. Paid once per agent and store, then the session lasts a day.
-  - *«Set buyer and address»* carries a signed receipt of the order (4.4 kB, about 1 ms): the store's post-quantum signature over what was asked and what it answered. The others send no such thing on that call.
+  - *The first call* costs about 24 kB against the others' 5 to 6 kB, and 3 ms more at zero delay, 20 ms more at 80 ms: one hybrid post-quantum signature (ML-DSA-65 is 3.3 kB) and one signed document with two post-quantum keys. Paid once per agent and store, then the session lasts a day.
+  - *«Set buyer and address»* carries a signed receipt of the order (4.4 kB; about 1 ms at zero delay, 6 ms at 80 ms): the store's post-quantum signature over what was asked and what it answered. The others send no such thing on that call.
 - **Not comparable, so not compared:** ACP has no product lookup and no order read in its spec (a product feed and order webhooks instead); DCP has no agent-executed payment (the buyer pays on the store's own page). Those cells say «n/a», never a number.
 
 ## What each protocol does
@@ -116,6 +130,7 @@ It verifies the store's signed document, shows its keys and what it speaks, list
   - DCP with this repository's Go SDK ([`bench/srv_dcp.go`](bench/srv_dcp.go)), hybrid keys, `pq: required`, the customer's identity on every private call.
 - **The network:** two Linux network namespaces joined by a veth pair, `netem` delay on both ends ([`bench/netns.sh`](bench/netns.sh)); TLS 1.3 with one certificate for every server; Go's `net/http` on both sides of every protocol.
 - **Each cell:** warm-up runs first, then the timed runs, one after another on one connection. Wall time is taken around the whole client call; bytes are counted on the TCP connection, both directions, TLS included. «First call» opens a new connection every run.
+- **One fix between the two runs, in the harness and not in any protocol:** our HTTP client had a 30 s whole-request timeout. It cut the MCP SDK's long notification stream every 30 s, and after five cuts the SDK closes its session; the first 80 ms run died there after 43 minutes. At zero delay a cell lasts seconds and never met it. The 80 ms run was made after the MCP client was given the same counting transport with no overall timeout ([`bench/main.go`](bench/main.go), `meter.stream`); the SDK's own defaults are untouched.
 - **Reproduce:** on a Linux machine with Go 1.27, as root (for the namespaces): `cd bench && go build -o dcp-bench . && bash run.sh 40 500 20 && ./dcp-bench table -dir out`. The raw CSVs of the run above are in [`bench/results/`](bench/results).
 
 **What it does not show**

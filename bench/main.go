@@ -201,6 +201,7 @@ func (c counted) Write(b []byte) (int, error) {
 type meter struct {
 	in, out, reqs atomic.Int64
 	hc            *http.Client
+	stream        *http.Client
 }
 
 type countRT struct {
@@ -227,6 +228,10 @@ func newMeter(dir string) *meter {
 		},
 	}
 	m.hc = &http.Client{Transport: countRT{m, tr}, Timeout: 30 * time.Second}
+	// the MCP SDK keeps one long GET open for server notifications; a whole-request timeout would cut it every 30 s
+	// and, after five cuts, the SDK closes the session (seen at RTT 80, where a cell lasts minutes). Same transport,
+	// same byte counting, no overall timeout.
+	m.stream = &http.Client{Transport: countRT{m, tr}}
 	return m
 }
 
@@ -651,7 +656,7 @@ func (r *runner) mcp() {
 	ctx := context.Background()
 	connect := func(m *meter) (*mcp.ClientSession, error) {
 		c := mcp.NewClient(&mcp.Implementation{Name: "bench-agent", Version: "1.0.0"}, nil)
-		return c.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: r.url(portMCP, "/"), HTTPClient: m.hc}, nil)
+		return c.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: r.url(portMCP, "/"), HTTPClient: m.stream}, nil)
 	}
 	call := func(cs *mcp.ClientSession, tool string, a map[string]any) (map[string]any, error) {
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: a})
