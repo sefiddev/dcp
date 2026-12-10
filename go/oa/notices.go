@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sefiddev/open-action-protocol/go/oacrypto"
+	"github.com/sefiddev/dcp/go/oacrypto"
 )
 
 // SignNotice signs a notice with the business's identity (spec §8.2, purpose notice).

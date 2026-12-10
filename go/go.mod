@@ -1,3 +1,3 @@
-module github.com/sefiddev/open-action-protocol/go
+module github.com/sefiddev/dcp/go
 
 go 1.27

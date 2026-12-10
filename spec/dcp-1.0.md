@@ -1,11 +1,15 @@
-# Open Action Protocol, version 1 (draft)
+# DCP, the Duplex Commerce Protocol, version 1.0
 
-*Two-way actions over MCP.*
+> Sections 0 to 12 are the base every party speaks. Section 13 is the fast path (the hello, idempotency, pipelines, receipts, listen): optional for a business, and part of DCP 1.0.
+
+*Two-way commerce over MCP. Called Open Action until 2026-12-10.*
+
+> **About the name and the identifiers.** The protocol was first published as the «Open Action» draft on 2026-12-08. DCP 1.0 (2026-12-10) is that draft, renamed, plus §4.7.1, the `items` of §9.1 and §13. It keeps every identifier the draft was published with (`io.github.sefiddev/open-action`, `…-commerce`, `…-identity`, `…-guest`, the `openAction` document field, `/.well-known/open-action.json`, the `oa/…` methods), because `io.github.sefiddev/open-action` is also the domain-separation context of the base handshake and of every signature (§4): renaming it would invalidate every deployed key, and rule 1 forbids that. What DCP 1.0 added is named `dcp/…` and `io.github.sefiddev/dcp…`. A business built on the draft works with every DCP 1.0 party, unchanged.
 
 > **The agent-to-business standard, both ways.** An open, post-quantum way for AI agents to act with any business, and for the business to answer back on its own — read its knowledge, use its tools, buy, book, track, built on the Model Context Protocol.
 
-- **Status:** draft 1, 2026-12-08. First implementations: the Sefid assistant (agent) and an online bookshop (business).
-- **Builds on:** [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28). Open Action is an MCP **extension**, `io.github.sefiddev/open-action` (a reversed domain the authors control, as MCP asks of extension identifiers). It is never a fork: any MCP client can call a business's public tools as plain MCP.
+- **Status:** version 1.0, 2026-12-10. The base (§0 to §12) runs in production between the Sefid assistant and an online bookshop since 2026-12-08. The hello of §13.1 is implemented and tested in the Go SDK and has not yet had an outside cryptographic review; until it has, a business MAY leave §13 off and loses nothing but speed.
+- **Builds on:** [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28). DCP is an MCP **extension**, `io.github.sefiddev/open-action` (see the note on the name above) (a reversed domain the authors control, as MCP asks of extension identifiers). It is never a fork: any MCP client can call a business's public tools as plain MCP.
 - **License:** Apache-2.0.
 - **Key words:** MUST, SHOULD and MAY as in RFC 2119.
 
@@ -36,7 +40,7 @@ Everything else is described by the business itself. The core is only:
 |---|---|
 | Discovery | `/.well-known/open-action.json` (§3) |
 | Wire | MCP Streamable HTTP, JSON-RPC 2.0, one POST per message (MCP 2026-07-28) |
-| Tools | MCP `tools/list` and `tools/call`; Open Action meta per tool (§5) |
+| Tools | MCP `tools/list` and `tools/call`; DCP meta per tool (§5) |
 | Knowledge | MCP `resources/list` and `resources/read`; cache meta (§7) |
 | Result envelope | `structuredContent` with `oa` (§6) |
 | Missing input | MCP `InputRequiredResult` with an elicitation form (§6.3) |
@@ -75,7 +79,7 @@ An agent publishes the same document. Its `notices` is where businesses send cha
 
 ### 3.1 Two ways
 
-Open Action is two-way. Every party publishes one signed document with its keys, and an `endpoint` when it serves. The same keys make it an agent when it calls and a business when it is called:
+DCP is two-way. Every party publishes one signed document with its keys, and an `endpoint` when it serves. The same keys make it an agent when it calls and a business when it is called:
 
 - **The agent asks the business:** the assistant searches, fills a cart, places an order.
 - **The business tells the agent:** a payment went through, an order shipped, products changed, a message for the customer. These are the business calling the agent's own endpoint, as an agent itself, over its own sealed session.
@@ -166,7 +170,18 @@ When an agent acts for a signed-in person, it adds to the request's `_meta`:
 - **Lifetime:** at most 300 s.
 - **Who verified it:** the business's own sign-in (`signin.start` and `signin.verify`, §9), or a contact the agent verified with the messenger (for example Telegram's own contact). The latter is marked `"via": "messenger"` so the business decides whether it trusts it.
 
-## 5. Tools: the Open Action meta
+### 4.7.1 Identity by reference (optional)
+
+A signed identity carries a hybrid signature of about 4.4 kB, and in the Open Action draft it travelled, and was verified, on every private call. Measured on 2026-12-10 (bench/, RTT 0): a call with an identity cost 6.0 kB and 1.0 ms of the business's CPU, a call without one 1.1 kB and 0.2 ms. DCP 1.0 sends it once.
+
+- **The business answers a call that carried a full identity** with `_meta["io.github.sefiddev/open-action-identity"] = {"ref": "<reference>"}` on the result. The reference is the first 16 bytes of the SHA-256 of the identity's exact bytes, base64url without padding. A business built on the draft sends nothing, and nothing changes.
+- **The agent MAY then send** `"io.github.sefiddev/open-action-identity": {"ref": "<reference>"}` in place of the full identity, to that business, until the identity expires. It MUST NOT send a reference a business did not give it.
+- **The business MUST bind a reference to the agent that presented the identity:** only that agent's sealed sessions may use it. A reference MUST NOT outlive its identity's `exp`, and travels only sealed, like the identity.
+- **A business that does not hold the reference** (a restart, another instance, an eviction) answers JSON-RPC error `-32013` (identity reference unknown). The agent sends the full identity once more and goes on; it never treats this as a sign-out.
+- **Nothing about trust changes:** the agent that could send the reference is the agent that signed the identity; a reference proves nothing the identity did not.
+- A business MAY also keep a verified identity by its bytes and skip the second verification when the same bytes arrive again.
+
+## 5. Tools: the DCP meta
 
 Every tool in `tools/list` MAY carry `_meta["io.github.sefiddev/open-action"]`:
 
@@ -317,7 +332,7 @@ A business that sells declares this profile and offers any of these tools with t
 | `products.search` | `q`, `queries`?, `limit`?, `sort`? | `product-list@1` | public, read |
 | `products.get` | `id` or `url` | `product@1` | public, read |
 | `cart.get` | — | `cart@1` | private |
-| `cart.add` | `productId`, `variantId`?, `quantity` | `cart@1` (+ `reason.code` `limited`) | confirm none |
+| `cart.add` | `productId`, `variantId`?, `quantity`; or `items`: a list of those | `cart@1` (+ `reason.code` `limited`) | confirm none |
 | `cart.remove` | `lineId` | `cart@1` | confirm none |
 | `cart.clear` | — | `cart@1` | confirm none |
 | `cart.merge` | `guest` | `cart@1` | signin yes |
@@ -330,6 +345,7 @@ A business that sells declares this profile and offers any of these tools with t
 | `signin.verify` | `phone` or `email`, `code` | identity claims | — |
 
 - **A guest's cart:** cart tools called with no identity carry `_meta["io.github.sefiddev/open-action-guest"]` (32 characters, stable per conversation). After the sign-in, the agent calls `cart.merge` once.
+- **Several lines in one call (optional):** `cart.add` MAY take `items`, a list of `{"productId", "variantId"?, "quantity"}`, so a cart of several products is one round trip instead of one per line. A business that takes it declares `items` in the tool's `inputSchema`; an agent MUST NOT send `items` to one that does not. Each line is added as if it came alone; when any line is limited or refused the result says so with the cart as it now is.
 - **Anything else** the business does (an inquiry, back-in-stock, delivery dates, a booking, «change that colour») is an ordinary tool with its own `when`.
 
 ### 9.2 Shared types, version 1
@@ -364,12 +380,92 @@ notice@1       {"text", "until"?}
 - **Older MCP clients** (2025-11-25, 2025-06-18, 2025-03-26) begin with `initialize` and send no per-request `_meta`. A business SHOULD answer them in their revision: they reach discovery and public tools, which is all plain MCP reaches anyway. Notifications get HTTP 202.
 - **Origin:** a present `Origin` that the business does not allow is refused with 403 (MCP's DNS-rebinding rule).
 - **The sealed binding (§4.5)** is an HTTP binding of this extension: the body is a sealed JSON-RPC message that carries MCP's `_meta` inside. Its outer request carries no `Mcp-Method` or `Mcp-Name`, so what a person does is not visible to proxies; the inner message carries everything MCP asks.
-- **v1 never ends** (§1). A business that built on v1 in 2026 works unchanged in 2036; new fields only add, and signatures cover the bytes received, so an older verifier never breaks on a newer sender's fields.
+- **Version 1 never ends** (§1). A business that built on it in 2026 works unchanged in 2036; new fields only add, and signatures cover the bytes received, so an older verifier never breaks on a newer sender's fields.
 
 ## 11. Conformance
 
-`conformance/` holds signed test vectors (handshake, sealing, envelope, canonical JSON) and a runner. An implementation is Open Action v1 when it passes them all. The budget in §8.3 is measured by the runner.
+`conformance/` holds signed test vectors (handshake, sealing, envelope, canonical JSON) and a runner. An implementation speaks the base of DCP 1.0 when it passes them all; §13 is covered by the Go SDK's own tests until its vectors are added. The budget in §8.3 is measured by the runner.
 
-## 12. What Open Action leaves to MCP
+## 12. What DCP leaves to MCP
 
-Wire, JSON-RPC, tools and resources, elicitation, tasks and subscriptions are MCP's. Open Action adds only what an agent acting with a business needs, and maps to ACP and UCP at the agent's gateway, never at the business.
+Wire, JSON-RPC, tools and resources, elicitation, tasks and subscriptions are MCP's. DCP adds only what an agent acting with a business needs, and maps to ACP and UCP at the agent's gateway, never at the business.
+
+## 13. The fast path
+
+Five parts. Each is optional for a business, each answers one question a careful reader asks of the base, and none changes anything above: `oa/session.open` and every identifier of §0 to §12 stay valid for as long as the protocol exists (§1).
+
+**Saying it.** A business that speaks this section puts `"dcp": "1"` in its signed document (§3) and, in `server/discover`, the capability `"io.github.sefiddev/dcp": {"version": "1.0", "hello": true, "idempotency": true, "pipeline": true, "receipts": true, "listen": true}`. An agent uses a part only with a business that said so. New methods are named `dcp/…`; new `_meta` keys `io.github.sefiddev/dcp-…`.
+
+### 13.1 The hello: one round trip, the first call inside, forward secrecy
+
+*The question: how many round trips until the first useful answer, and can last year's traffic be read if the business's key leaks next year?* With the base handshake (§4.3), three requests (the document, `oa/session.open`, the call), and yes: the agent encapsulates to the business's static session key and nothing ephemeral comes back.
+
+`dcp/hello` is one plain JSON-RPC request:
+
+```json
+{"hello": {"agent": "<the agent's document URL>", "kid": "<the business's session key id>", "alg": "x25519+mlkem768",
+           "x25519": "<e_x>", "mlkem": "<ct to the static key>", "ek": "<a fresh ML-KEM-768 encapsulation key>",
+           "nonce": "<32 bytes>", "time": 0, "sig": "<agent identity signature, purpose hello>"},
+ "early": {"nonce": "…", "time": 0, "body": "<one sealed request, base64url>"}}
+```
+
+and its result `{"answer": {"x25519": "<f_x>", "mlkem": "<ct2 to ek>", "expires": 0, "sid": "…", "confirm": "…"}, "early": {…the sealed answer…}}`.
+
+- **Keys** (HKDF-SHA-384; `S` is the business's published session key, `e` and `f` the two fresh X25519 keys):
+  - `secret0 = X25519(e, S_x) ‖ ss(ct)`, `prk0 = Extract(salt = nonce, secret0)`, `th0 = SHA-384(the signed hello's canonical bytes)`;
+  - `k_early = Expand(prk0, "dcp1 early" ‖ th0)`: the key of `early`, one direction only;
+  - `secret1 = X25519(f, e_x) ‖ ss(ct2)`, `prk1 = Extract(salt = prk0, secret1)`, `th1 = SHA-384(th0 ‖ canonical {x25519, mlkem, expires} of the answer)`;
+  - `sid`, `k_a→b`, `k_b→a`, `confirm` = `Expand(prk1, "dcp1 sid" | "dcp1 a->b" | "dcp1 b->a" | "dcp1 confirm" ‖ th1)`.
+  - A classic pair (§4.4) leaves out `mlkem` and `ek`; the secrets are the X25519 halves alone.
+- **Who is proved, and how.** The agent by its signature over the hello. The business by `confirm`: only the holder of the static session key can compute `prk0`, so only it can produce `confirm` or anything under `k_b→a`. There is no business signature in the hello. The agent MUST check `confirm` in constant time before it uses the session.
+- **What follows from that, said plainly:** the business's session key is now an authentication key. A business MUST guard it as it guards its signing key; rotating it is a new signed document (§3). In exchange: a leak of that key opens no past session (every key after the first flight needs `secret1`, whose halves are gone), where with the base handshake it opened all of them.
+- **Hybrid in both halves:** `secret0` and `secret1` each hold while either X25519 or ML-KEM-768 holds.
+- **The first flight is weaker, so it carries less.** `early` is protected by the static key only (no forward secrecy), and a resent hello is refused only by the replay guard inside the clock window (`MaxSkew`) and by the clock after it. Therefore:
+  - `early` MUST be a `tools/call` to a tool marked `read` (§5), or carry an idempotency key (§13.2);
+  - a business MUST refuse a hello whose `(agent, nonce)` it has seen, for at least twice the clock window;
+  - a business that will not run `early` answers it with JSON-RPC error `-32015` inside the sealed early answer; the session is open and the agent sends the request there. It is never an error of the hello itself.
+- **Downgrade:** the signed hello states `alg`; §4.4 applies unchanged.
+- **Status of the cryptography:** the shape is the studied one (Noise IK with the static key as a KEM, as in KEMTLS; a hybrid combiner by concatenation into HKDF-Extract). The Go implementation is tested against a changed hello, another agent's key, a stale hello, a downgrade, an answer made with another key, and a changed answer. It has not been reviewed by an outside cryptographer; the status line at the top says so until it has.
+
+### 13.2 Idempotency: a retried call runs once
+
+*The question: a checkout timed out; the agent retries; how many orders?* Without a key, two: the replay guard (§4.5) stops a resent message, not a new message that asks the same thing.
+
+- The agent adds `_meta["io.github.sefiddev/dcp-idempotency"] = "<key>"` (at least 128 random bits, at most 128 characters) to a `tools/call` it may retry.
+- The business runs a `(agent, key)` once and keeps its result for at least 24 hours; the same key with the same tool and arguments gets that result again, at once or while the first run is still going. A run that failed keeps nothing.
+- The same key with another tool or other arguments is JSON-RPC error `-32014`. Nothing runs.
+- An agent SHOULD send a key with every tool that is not `read`.
+
+### 13.3 Pipelines: a chain of calls in one round trip
+
+*The question: putting two things in a cart and starting the order is several calls; why several round trips?*
+
+`dcp/pipeline`, sealed: `{"steps": [{"id": "cart", "name": "cart.add", "arguments": {…}}, {"id": "order", "name": "checkout.start", "arguments": {"addressId": "…"}}], "_meta": {…}}`.
+
+- Steps run in order, at most 16. `_meta` (the identity, the guest handle) is the pipeline's and applies to every step.
+- **A later step reads an earlier one:** anywhere in a step's arguments, `{"$from": "<step id>", "path": "<JSON Pointer, RFC 6901>"}` stands for that value in the named step's result `data`.
+- **It stops at the first step that is not `done`** (a `needs`, a `refused`, a JSON-RPC error, a reference to nothing). The result is `{"steps": [{"id", "result" | "error"}]}`, as far as it went. Nothing is rolled back: the agent reads how far it got and decides.
+- **Rules are not loosened:** a tool that asks the person's yes (§5) asks it in a pipeline too; the agent's system gets that yes before it sends the pipeline.
+- An idempotency key on the pipeline gives each step the key `<key>:<step id>`; a retried pipeline runs nothing twice.
+
+### 13.4 Receipts: proof of what was agreed
+
+*The question: the agent says the order was 3 books for 40; the shop says 4 for 55. Whose log is right?*
+
+- When a tool marked `confirm: yes` is `done`, the business adds `_meta["io.github.sefiddev/dcp-receipt"] = {"time": <unix>, "sig": "<business identity signature, purpose receipt>"}` to the result.
+- The signature is over the canonical JSON (§4.6) of `{"agent": <the agent's document URL>, "business": <host>, "tool": <name>, "arguments": <as sent>, "result": <the envelope>, "time": <unix>}`.
+- The agent verifies it with the business's pinned signing key and keeps it. It is the business's own statement, post-quantum signed, of what it was asked and what it answered; neither side's log is needed to settle it.
+- It costs one hybrid signature (about 4.4 kB and, measured, about 1 ms of the business's CPU) per confirmed action, and nothing on any other call.
+
+### 13.5 Listen: both ways for an agent with no address
+
+*The question: «duplex» needs the business to call the agent (§3.1). What of an agent on a phone or a desktop, with no public endpoint?*
+
+- The agent sends `dcp/listen`, sealed, on its own session: `{"wait": <seconds, at most 25>, "results": [{"id", "result"}]}`.
+- The business holds it open until it has something for that agent or the wait ends, and answers `{"calls": [{"id", "name", "arguments"}]}`: the same calls it would make to the agent's endpoint.
+- The agent runs each and gives the results in its next `dcp/listen`. A call is answered once.
+- The trust is the session's: the business is the one the agent opened the session with, the agent is the one the business accepted. An agent with an endpoint (§3.1) needs none of this.
+
+### 13.6 What it costs, measured
+
+The benchmark in `bench/` runs one store behind DCP 1.0, the Open Action draft, UCP (REST, REST with RFC 9421 signatures, MCP binding), ACP and plain MCP, and publishes its raw data. The README's table is that run; where DCP is slower (the first call's bytes, the receipt's signature) it says so.

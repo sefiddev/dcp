@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sefiddev/open-action-protocol/go/oacrypto"
+	"github.com/sefiddev/dcp/go/oacrypto"
 )
 
 // Pins keeps the signing key each business showed on first contact (spec §3, trust).
@@ -67,30 +67,55 @@ type Client struct {
 type signedClaims struct {
 	body  json.RawMessage
 	until time.Time
+	refs  map[string]string // by business discovery URL: the reference that business gave for this identity (1.1)
 }
 
 // claimsFor signs the person's identity for a business once and reuses it for most of its 300 s life: one ML-DSA
-// signature per person per business every four minutes instead of one per call. It only travels sealed.
-func (c *Client) claimsFor(aud string, who Claims) (json.RawMessage, error) {
-	key := aud + "\x00" + who.Sub + "\x00" + who.Phone + "\x00" + who.Email + "\x00" + who.Via
+// signature per person per business every four minutes instead of one per call. It only travels sealed. It also
+// gives the reference the business at site gave for it, when it gave one (1.1).
+func (c *Client) claimsFor(aud, site string, who Claims) (body json.RawMessage, key, ref string, err error) {
+	key = aud + "\x00" + who.Sub + "\x00" + who.Phone + "\x00" + who.Email + "\x00" + who.Via
 	now := c.now()
 	c.mu.Lock()
 	hit, ok := c.claims[key]
 	c.mu.Unlock()
 	if ok && now.Before(hit.until) {
-		return hit.body, nil
+		return hit.body, key, hit.refs[site], nil
 	}
-	body, err := SignClaims(who, c.Identity, aud, now)
+	body, err = SignClaims(who, c.Identity, aud, now)
 	if err != nil {
-		return nil, err
+		return nil, "", "", err
 	}
 	c.mu.Lock()
 	if c.claims == nil || len(c.claims) > 100_000 {
 		c.claims = map[string]signedClaims{}
 	}
-	c.claims[key] = signedClaims{body, now.Add(MaxIdentityLife - 60*time.Second)}
+	c.claims[key] = signedClaims{body: body, until: now.Add(MaxIdentityLife - 60*time.Second)}
 	c.mu.Unlock()
-	return body, nil
+	return body, key, "", nil
+}
+
+// keepRef remembers the reference a business gave for the identity it was just sent (never for an older one).
+func (c *Client) keepRef(key, site string, body json.RawMessage, ref string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	hit, ok := c.claims[key]
+	if !ok || string(hit.body) != string(body) {
+		return
+	}
+	if hit.refs == nil {
+		hit.refs = map[string]string{}
+	}
+	hit.refs[site] = ref
+	c.claims[key] = hit
+}
+
+func (c *Client) forgetRef(key, site string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if hit, ok := c.claims[key]; ok {
+		delete(hit.refs, site)
+	}
 }
 
 // Site is a business as the client knows it.
@@ -184,6 +209,15 @@ func (c *Client) session(ctx context.Context, s *Site, fresh bool) (*oacrypto.Se
 	sess := c.sessions[s.URL]
 	c.mu.Unlock()
 	if sess != nil && !fresh && sess.Expires.Sub(c.now()) > 5*time.Minute {
+		return sess, nil
+	}
+	if s.Doc.DCP == "1" { // one round trip, forward secrecy, key confirmation (§13.1)
+		if _, err := c.hello(ctx, s, nil, nil); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		sess = c.sessions[s.URL]
+		c.mu.Unlock()
 		return sess, nil
 	}
 	hybrid, err := oacrypto.NeedHybrid(c.PQ, c.Identity.Hybrid(), s.Doc.PQ, s.Doc.HybridKeys())
@@ -316,9 +350,21 @@ func (c *Client) plain(ctx context.Context, s *Site, method string, params, out 
 // sealed sends one sealed message, opening a session first, and once more on a fresh session when the business
 // forgot the old one.
 func (c *Client) sealed(ctx context.Context, s *Site, method string, params, out any) error {
+	return c.sealedOpt(ctx, s, method, params, out, false)
+}
+
+// sealedOpt is sealed; early says the request may ride a DCP hello when there is no session yet (§13.1).
+func (c *Client) sealedOpt(ctx context.Context, s *Site, method string, params, out any, early bool) error {
 	body, err := c.request(method, params)
 	if err != nil {
 		return err
+	}
+	if early && s.Doc.DCP == "1" && !c.hasSession(s) {
+		answered, err := c.hello(ctx, s, body, out)
+		if err != nil || answered {
+			return err
+		}
+		// the business would not run it in the first flight; the session is open, send it there
 	}
 	for try := 0; try < 2; try++ {
 		sess, err := c.session(ctx, s, try > 0)
@@ -363,6 +409,11 @@ type CallOptions struct {
 	Inputs    map[string]json.RawMessage // by the keys of the InputRequiredResult: {"action":"accept","content":{…}}
 	State     string                     // the requestState it came with
 	Plain     bool                       // a public tool with no session, as plain MCP
+	// IdempotencyKey (§13.2): the same key is the same call; a retry gets the first answer. Use NewKey.
+	IdempotencyKey string
+	// Read says the tool is marked read (the agent knows from its tools list), so with a DCP 1.0 business the call
+	// may ride the hello when there is no session yet (§13.1). A keyed call may too.
+	Read bool
 }
 
 // Call calls a tool and gives its result: an envelope, or the missing-input form.
@@ -377,19 +428,47 @@ func (c *Client) Call(ctx context.Context, s *Site, tool string, args any, o Cal
 	if o.Guest != "" && o.Identity == nil {
 		p.Meta[MetaGuest] = raw(o.Guest)
 	}
-	if o.Identity != nil {
-		claims, err := c.claimsFor(s.Endpoint.Host, *o.Identity)
-		if err != nil {
-			return nil, err
-		}
-		p.Meta[MetaIdentity] = claims
+	if o.IdempotencyKey != "" {
+		p.Meta[MetaIdempotency] = raw(o.IdempotencyKey)
 	}
+	early := o.Read || o.IdempotencyKey != ""
 	var res CallResult
 	var err error
-	if o.Plain && o.Identity == nil {
-		err = c.plain(ctx, s, "tools/call", p, &res)
+	if o.Identity == nil {
+		if o.Plain {
+			err = c.plain(ctx, s, "tools/call", p, &res)
+		} else {
+			err = c.sealedOpt(ctx, s, "tools/call", p, &res, early)
+		}
 	} else {
-		err = c.sealed(ctx, s, "tools/call", p, &res)
+		// 1.1 (§4.7.1): the reference this business gave for the identity when it holds one, else the full signed
+		// identity; a business that lost the reference says so and gets the full identity once
+		for try := 0; try < 2; try++ {
+			claims, key, ref, cerr := c.claimsFor(s.Endpoint.Host, s.URL, *o.Identity)
+			if cerr != nil {
+				return nil, cerr
+			}
+			if ref != "" && try == 0 {
+				p.Meta[MetaIdentity] = raw(identityRef{ref})
+			} else {
+				p.Meta[MetaIdentity] = claims
+			}
+			res = CallResult{}
+			err = c.sealedOpt(ctx, s, "tools/call", p, &res, early)
+			var rpc *RPCError
+			if errors.As(err, &rpc) && rpc.Code == CodeIdentityUnknown && try == 0 {
+				c.forgetRef(key, s.URL)
+				continue
+			}
+			if err == nil {
+				if m, has := res.Meta[MetaIdentity]; has {
+					if got := refOf(m); got != "" {
+						c.keepRef(key, s.URL, claims, got)
+					}
+				}
+			}
+			break
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -404,6 +483,12 @@ func (c *Client) Call(ctx context.Context, s *Site, tool string, args any, o Cal
 func (c *Client) Tools(ctx context.Context, s *Site) (ToolList, error) {
 	var l ToolList
 	return l, c.sealed(ctx, s, "tools/list", map[string]any{}, &l)
+}
+
+// PublicTools lists a site's tools as any plain MCP client can, with no session.
+func (c *Client) PublicTools(ctx context.Context, s *Site) (ToolList, error) {
+	var l ToolList
+	return l, c.plain(ctx, s, "tools/list", map[string]any{}, &l)
 }
 
 // Resources lists a site's knowledge.

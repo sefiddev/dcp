@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sefiddev/open-action-protocol/go/oacrypto"
+	"github.com/sefiddev/dcp/go/oacrypto"
 )
 
 // The budget of spec §8.3, measured.

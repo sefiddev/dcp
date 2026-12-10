@@ -11,8 +11,8 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/sefiddev/open-action-protocol/go/oa"
-	"github.com/sefiddev/open-action-protocol/go/oacrypto"
+	"github.com/sefiddev/dcp/go/oa"
+	"github.com/sefiddev/dcp/go/oacrypto"
 )
 
 func main() {

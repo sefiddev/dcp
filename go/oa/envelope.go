@@ -1,4 +1,4 @@
-// Package oa is Open Action v1 (spec/open-action-v1.md) over MCP 2026-07-28: the discovery document, the tool
+// Package oa is DCP 1.0 (spec/dcp-1.0.md; published as the Open Action draft) over MCP 2026-07-28: the discovery document, the tool
 // meta, the result envelope, cache policy, the change feed, notices, and a server and a client that speak it,
 // sealed with the post-quantum-first sessions of package oacrypto.
 package oa

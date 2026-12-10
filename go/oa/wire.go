@@ -43,6 +43,9 @@ const (
 	CodeSessionUnknown = -32011
 	// CodeRefused: the handshake or the identity was refused.
 	CodeRefused = -32012
+	// CodeIdentityUnknown (1.1, spec §4.7.1): the identity reference is not held here (a restart, another instance,
+	// an expiry); send the full signed identity once more.
+	CodeIdentityUnknown = -32013
 	// MCP 2026-07-28 transport errors
 	CodeHeaderMismatch     = -32020
 	CodeUnsupportedVersion = -32022
@@ -113,6 +116,8 @@ type CallResult struct {
 	IsError           bool                    `json:"isError,omitempty"`
 	InputRequests     map[string]InputRequest `json:"inputRequests,omitempty"`
 	RequestState      string                  `json:"requestState,omitempty"` // echoed back by the client on the retry
+	// Meta carries the business's identity reference after a call with a full signed identity (1.1, spec §4.7.1)
+	Meta map[string]json.RawMessage `json:"_meta,omitempty"`
 }
 
 // InputRequest is one request inside an InputRequiredResult: an elicitation form of only the missing fields.

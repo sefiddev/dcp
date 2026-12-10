@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sefiddev/open-action-protocol/go/oacrypto"
+	"github.com/sefiddev/dcp/go/oacrypto"
 )
 
 type kb struct{ version string }
@@ -45,6 +45,12 @@ type world struct {
 
 func newWorld(t *testing.T, bizHybrid, agentHybrid bool, agentPQ string) *world {
 	t.Helper()
+	return newWorldRev(t, bizHybrid, agentHybrid, agentPQ, "")
+}
+
+// newWorldRev is newWorld with a business that speaks only an older revision ("draft", "draft+ref"), or DCP 1.0 ("").
+func newWorldRev(t *testing.T, bizHybrid, agentHybrid bool, agentPQ, rev string) *world {
+	t.Helper()
 	bizID, _ := oacrypto.NewIdentity(bizHybrid)
 	bizKEM, _ := oacrypto.NewKEMKey(bizHybrid)
 	agentID, _ := oacrypto.NewIdentity(agentHybrid)
@@ -56,6 +62,7 @@ func newWorld(t *testing.T, bizHybrid, agentHybrid bool, agentPQ string) *world 
 	agentURL := "https://agent.example/.well-known/open-action.json"
 	w.srv = &Server{
 		Doc:       Document{Name: "Test shop", Endpoint: w.ts.URL + "/oa", Profiles: []string{CommerceProfile}},
+		Legacy:    rev,
 		Host:      host,
 		Identity:  bizID,
 		KEMs:      map[string]*oacrypto.KEMKey{"k1": bizKEM},
@@ -383,20 +390,27 @@ func TestSealedNotice(t *testing.T) {
 // A business that changed its keys without the pinned key's signature: the client reads the document again after the
 // failed handshake and then says plainly that the key changed (never a silent pass, never stuck on an old document).
 func TestKeyRotationUnsigned(t *testing.T) {
-	w := newWorld(t, true, true, "preferred")
-	ctx := context.Background()
-	if _, err := w.client.Call(ctx, w.site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Guest: "g"}); err != nil {
-		t.Fatal(err)
-	}
-	w.client.mu.Lock()
-	w.client.sessions = nil
-	w.client.mu.Unlock()
-	newID, _ := oacrypto.NewIdentity(true)
-	w.srv.Identity, w.srv.once, w.srv.docBody = newID, sync.Once{}, nil
-	if _, err := w.client.Call(ctx, w.site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Guest: "g"}); err == nil {
-		t.Fatal("a new unsigned key went through")
-	}
-	if _, err := w.client.Discover(ctx, w.site.URL); !errors.Is(err, ErrKeyChanged) {
-		t.Fatalf("after the failure: %v", err)
+	// the base handshake: the business signs it, so a changed signing key fails there. The hello: the business is proved by
+	// its session key (key confirmation), so the handshake fails when that key changed; a business that makes new
+	// keys changes both.
+	for _, rev := range []string{"draft+ref", ""} {
+		w := newWorldRev(t, true, true, "preferred", rev)
+		ctx := context.Background()
+		if _, err := w.client.Call(ctx, w.site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Guest: "g"}); err != nil {
+			t.Fatal(err)
+		}
+		w.client.mu.Lock()
+		w.client.sessions = nil
+		w.client.mu.Unlock()
+		newID, _ := oacrypto.NewIdentity(true)
+		newKEM, _ := oacrypto.NewKEMKey(true)
+		w.srv.Identity, w.srv.once, w.srv.docBody = newID, sync.Once{}, nil
+		w.srv.KEMs = map[string]*oacrypto.KEMKey{"k1": newKEM}
+		if _, err := w.client.Call(ctx, w.site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Guest: "g"}); err == nil {
+			t.Fatalf("rev %s: a new unsigned key went through", rev)
+		}
+		if _, err := w.client.Discover(ctx, w.site.URL); !errors.Is(err, ErrKeyChanged) {
+			t.Fatalf("rev %s, after the failure: %v", rev, err)
+		}
 	}
 }

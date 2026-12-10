@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sefiddev/open-action-protocol/go/oacrypto"
+	"github.com/sefiddev/dcp/go/oacrypto"
 )
 
 // WellKnown is the discovery document's path (spec §3).
@@ -35,8 +35,11 @@ type Document struct {
 	Keys       Keys     `json:"keys"`
 	Notices    string   `json:"notices,omitempty"`
 	Profiles   []string `json:"profiles,omitempty"`
-	Issued     string   `json:"issued"`
-	Sig        string   `json:"sig,omitempty"`
+	// DCP is "1" when the business speaks DCP 1.0 in full (the hello, pipelines, …, §13); empty for a business built
+	// on the Open Action draft, which every DCP party still talks to. Signed with the rest.
+	DCP    string `json:"dcp,omitempty"`
+	Issued string `json:"issued"`
+	Sig    string `json:"sig,omitempty"`
 }
 
 // SignKey is the document's first signing key, the one that signs it.

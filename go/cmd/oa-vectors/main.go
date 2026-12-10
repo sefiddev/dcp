@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/sefiddev/open-action-protocol/go/oacrypto"
+	"github.com/sefiddev/dcp/go/oacrypto"
 )
 
 func seed(n int, b byte) []byte {

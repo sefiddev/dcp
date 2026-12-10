@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sefiddev/open-action-protocol/go/oacrypto"
+	"github.com/sefiddev/dcp/go/oacrypto"
 )
 
 // The Go client against the TypeScript business (conformance/ts-server.ts), on the real wire.

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sefiddev/open-action-protocol/go/oacrypto"
+	"github.com/sefiddev/dcp/go/oacrypto"
 )
 
 // MaxBody is the largest request body a server reads.
@@ -139,8 +139,18 @@ type Server struct {
 	Path string
 	// AllowOrigins are the browser origins allowed to call (MCP: a present, unknown Origin is refused with 403).
 	AllowOrigins []string
-	Log          *slog.Logger
-	Now          func() time.Time
+
+	// Legacy makes the server behave as a business built on the Open Action draft (2026-12-08), before DCP 1.0:
+	// "draft" is that draft as it was (every identity verified on every call, none of §13); "draft+ref" adds identity
+	// by reference only. For measuring the difference and for testing a DCP 1.0 agent against an older business;
+	// leave it empty.
+	Legacy string
+
+	ids     identities // verified identities by agent and reference (1.1, §4.7.1)
+	results results    // results kept by idempotency key (2, §13.2)
+	listen  listeners  // calls waiting for agents that listen (2, §13.5)
+	Log     *slog.Logger
+	Now     func() time.Time
 
 	once    sync.Once
 	docBody []byte
@@ -181,6 +191,9 @@ func (s *Server) setup() {
 		}
 		d := s.Doc
 		d.MCP = []string{MCPVersion}
+		if s.full() {
+			d.DCP = "1"
+		}
 		d.Keys.Sign = []Key{{KID: s.SignKID, Alg: s.Identity.Public().Alg, Pub: s.Identity.Public().Encode()}}
 		d.Keys.KEM = nil
 		kids := make([]string, 0, len(s.KEMs))
@@ -227,7 +240,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	ctx := r.Context()
+	path := r.URL.Path
+	if s.Path != "" {
+		path = s.Path
+	}
+	ctx := context.WithValue(r.Context(), pathKey{}, path)
 	if o := r.Header.Get("Origin"); o != "" && !slices.Contains(s.AllowOrigins, o) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
@@ -264,10 +281,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok || err != nil {
 		writeJSON(w, rpcErr(nil, CodeSessionUnknown, "session unknown or expired"))
 		return
-	}
-	path := r.URL.Path
-	if s.Path != "" {
-		path = s.Path
 	}
 	t, _ := strconv.ParseInt(r.Header.Get("OA-Time"), 10, 64)
 	plain, err := sess.Open(r.Method, path, oacrypto.Sealed{Session: sid, Nonce: r.Header.Get("OA-Nonce"), Time: t, Body: body}, s.Replay, s.now())
@@ -382,6 +395,19 @@ func (s *Server) handle(ctx context.Context, body []byte, sess *oacrypto.Session
 		return ok(req.ID, s.discover())
 	case "oa/session.open":
 		return s.sessionOpen(ctx, req)
+	case "dcp/hello":
+		return s.hello(ctx, req)
+	case "dcp/pipeline", "dcp/listen":
+		if !s.full() {
+			return rpcErr(req.ID, CodeNoMethod, "method not found")
+		}
+		if !sealed {
+			return rpcErr(req.ID, CodeSessionNeeded, "this needs a sealed session")
+		}
+		if req.Method == "dcp/listen" {
+			return s.listenCall(ctx, req, agent)
+		}
+		return s.pipeline(ctx, req, agent)
 	case "tools/list":
 		list := ToolList{ResultType: ResultComplete, Tools: []ToolDef{}, TTLMs: 3600_000, CacheScope: "public"}
 		for _, t := range s.Tools {
@@ -425,12 +451,21 @@ func (s *Server) discover() any {
 		"capabilities": map[string]any{
 			"tools":      map[string]any{},
 			"resources":  map[string]any{},
-			"extensions": map[string]any{Extension: map[string]any{"version": "1", "profiles": s.Doc.Profiles, "pq": s.Doc.PQ, "changes": s.Feed != nil}},
+			"extensions": s.extensions(),
 		},
 		"_meta":      map[string]any{MetaServerInfo: map[string]string{"name": s.Doc.Name, "version": s.Version}},
 		"ttlMs":      3600_000,
 		"cacheScope": "public",
 	}
+}
+
+// extensions is what this business speaks: the Open Action extension every party knows, and DCP 1.0's parts beside it.
+func (s *Server) extensions() map[string]any {
+	x := map[string]any{Extension: map[string]any{"version": "1", "identityRef": !s.draft(), "profiles": s.Doc.Profiles, "pq": s.Doc.PQ, "changes": s.Feed != nil}}
+	if s.full() {
+		x[ExtensionDCP] = map[string]any{"version": "1.0", "hello": true, "idempotency": true, "pipeline": true, "receipts": true, "listen": true}
+	}
+	return x
 }
 
 func (s *Server) sessionOpen(ctx context.Context, req Request) *Response {
@@ -477,6 +512,7 @@ func (s *Server) call(ctx context.Context, req Request, sealed bool, agent strin
 		return rpcErr(req.ID, CodeSessionNeeded, "this tool needs a sealed session")
 	}
 	c := &Call{Name: p.Name, Args: p.Arguments, Inputs: p.InputResponses, State: p.RequestState, Agent: agent, Meta: p.Meta}
+	identityRefOut := ""
 	if c.Args == nil {
 		c.Args = json.RawMessage(`{}`)
 	}
@@ -498,14 +534,52 @@ func (s *Server) call(ctx context.Context, req Request, sealed bool, agent strin
 		if err != nil {
 			return rpcErr(req.ID, CodeRefused, "unknown agent")
 		}
-		if c.Identity, err = VerifyClaims(id, a.Sign, s.Host, s.now()); err != nil {
-			return ok(req.ID, Answer(Needs(ReasonSignin, "The sign-in is not valid any more; sign in again.", nil)))
+		// 1.1 (§4.7.1): a reference to an identity this agent already proved, or the full identity, verified once
+		// and held until it expires
+		if s.draft() {
+			if c.Identity, err = VerifyClaims(id, a.Sign, s.Host, s.now()); err != nil {
+				return ok(req.ID, Answer(Needs(ReasonSignin, "The sign-in is not valid any more; sign in again.", nil)))
+			}
+		} else if ref := refOf(id); ref != "" {
+			held, has := s.ids.get(agent, ref, s.now())
+			if !has {
+				return rpcErr(req.ID, CodeIdentityUnknown, "identity reference unknown; send the identity")
+			}
+			c.Identity = held
+		} else {
+			ref := IdentityRef(id)
+			if held, has := s.ids.get(agent, ref, s.now()); has {
+				c.Identity = held
+			} else {
+				if c.Identity, err = VerifyClaims(id, a.Sign, s.Host, s.now()); err != nil {
+					return ok(req.ID, Answer(Needs(ReasonSignin, "The sign-in is not valid any more; sign in again.", nil)))
+				}
+				s.ids.put(agent, ref, c.Identity, s.now())
+			}
+			identityRefOut = ref
 		}
 	}
 	if t.Meta.Signin == "yes" && c.Identity == nil {
 		return ok(req.ID, Answer(Needs(ReasonSignin, "Sign in first.", nil)))
 	}
-	res, err := t.Handle(ctx, c)
+	run := func() (*CallResult, error) { return t.Handle(ctx, c) }
+	var res *CallResult
+	var err error
+	if key := idempotencyKey(p.Meta); key != "" && sealed && s.full() {
+		// the same key is the same call: it runs once, and a retry gets the first answer (§13.2)
+		var conflict bool
+		res, conflict, err = s.results.once(ctx, agent+"\x00"+key, argsHash(p.Name, c.Args), s.now(), run)
+		if conflict {
+			return rpcErr(req.ID, CodeIdempotencyConflict, "this idempotency key was used with another request")
+		}
+		if res != nil {
+			cp := *res // the kept result is shared; this answer's _meta is its own
+			cp.Meta = nil
+			res = &cp
+		}
+	} else {
+		res, err = run()
+	}
 	if err != nil {
 		s.log().Error("open action: tool failed", "tool", p.Name, "err", err)
 		return ok(req.ID, Answer(Refused(ReasonBusy, "The shop did not answer; try again in a moment.")))
@@ -516,6 +590,24 @@ func (s *Server) call(ctx context.Context, req Request, sealed bool, agent strin
 	}
 	if res.ResultType == "" {
 		res.ResultType = ResultComplete
+	}
+	if identityRefOut != "" {
+		if res.Meta == nil {
+			res.Meta = map[string]json.RawMessage{}
+		}
+		res.Meta[MetaIdentity] = raw(identityRef{identityRefOut})
+	}
+	// a receipt for what the person said yes to: the business's signature over the request and its answer (§13.4)
+	if s.full() && sealed && t.Meta.Confirm == "yes" && res.StructuredContent != nil && res.StructuredContent.Status == StatusDone {
+		now := s.now().Unix()
+		if body, err := receiptBytes(agent, s.Host, p.Name, c.Args, res.StructuredContent, now); err == nil {
+			if sig, err := s.Identity.Sign(PurposeReceipt, body); err == nil {
+				if res.Meta == nil {
+					res.Meta = map[string]json.RawMessage{}
+				}
+				res.Meta[MetaReceipt] = raw(Receipt{Time: now, Sig: sig})
+			}
+		}
 	}
 	return ok(req.ID, res)
 }
