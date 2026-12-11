@@ -12,7 +12,7 @@ const hybrid = process.env.OA_HYBRID !== "0";
 let srv: OpenActionServer;
 const http = Bun.serve({
   port: 0,
-  fetch: (req) => (new URL(req.url).pathname === WELL_KNOWN ? server().discovery() : server().fetch(req)),
+  fetch: (req) => (new URL(req.url).pathname === WELL_KNOWN ? server().discovery(req) : server().fetch(req)),
 });
 port = http.port!;
 srv = new OpenActionServer({
@@ -36,6 +36,16 @@ srv = new OpenActionServer({
     { name: "addresses.add", meta: { signin: "yes" }, handle: (c) => (c.inputs?.postcode ? answer(done("address-list@1", { addresses: [] })) : needInput("postcode", "Postcode?", { type: "object", properties: { postcode: { type: "string" } } })) },
     { name: "orders.list", meta: { signin: "yes" }, handle: () => answer(refused("refused", "No orders yet.")) },
     { name: "boom", meta: {}, handle: () => { throw new Error("db down"); } },
+    // DCP 1.0's fast path (§13): a confirmed action (a receipt), and a call that asks the listening agent back (listen)
+    { name: "checkout.start", meta: { signin: "yes", confirm: "yes" }, handle: (c) => answer(done("order@1", { id: "o-" + String(c.args.addressId), status: "pending", links: [{ url: "https://shop.example/pay", label: "Pay", kind: "pay" }] })) },
+    {
+      name: "ping.me",
+      meta: {},
+      handle: (c) => {
+        void srv.tell(c.agent ?? "", "agent.hello", { from: "TS shop" }).then((r) => console.error("told:", JSON.stringify(r.structuredContent?.data)));
+        return answer(done("", { asked: true }));
+      },
+    },
   ],
 });
 console.log(`PORT ${port}`);

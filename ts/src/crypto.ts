@@ -14,7 +14,7 @@ export const SIGN_HYBRID = "ed25519+mldsa65";
 export const SIGN_CLASSIC = "ed25519";
 export const KEM_HYBRID = "x25519+mlkem768";
 export const KEM_CLASSIC = "x25519";
-export type Purpose = "discovery" | "session" | "identity" | "notice";
+export type Purpose = "discovery" | "session" | "identity" | "notice" | "hello" | "receipt";
 export type PQ = "required" | "preferred" | "none";
 
 export const MAX_SKEW_S = 300;
@@ -336,4 +336,83 @@ export class Session {
     if (guard && (await guard.seen(this.id, m.nonce, REPLAY_WINDOW_S))) throw new OAError("replay", "message seen before");
     return dec.decode(plain);
   }
+}
+
+// ───── the DCP hello (spec §13.1), the business's side; the same derivation as the Go SDK's oacrypto/hello.go ─────
+//   secret0 = X25519(S_x, e_x) ‖ ss(ct)   prk0 = Extract(salt = nonce, secret0)   th0 = SHA-384(the signed hello)
+//   secret1 = X25519(f, e_x) ‖ ss(ct2)    prk1 = Extract(salt = prk0, secret1)    th1 = SHA-384(th0 ‖ answer's x25519, mlkem, expires)
+// k_early comes from prk0 alone (no forward secrecy: the first flight carries only what may be replayed or read later);
+// everything else from prk1, and confirm proves the business holds its static key.
+
+export interface HelloRequest {
+  agent: string;
+  kid: string;
+  alg: string;
+  x25519: string;
+  mlkem?: string;
+  ek?: string;
+  nonce: string;
+  time: number;
+  sig?: string;
+}
+export interface HelloAnswer {
+  x25519: string;
+  mlkem?: string;
+  expires: number;
+  sid: string;
+  confirm: string;
+}
+
+const hexpand = (prk: Uint8Array, label: string, th: Uint8Array, n: number) => expand(sha384, prk, cat(enc.encode(label), th), n);
+
+function earlySession(prk0: Uint8Array, th0: Uint8Array, now: number): Session {
+  const k = hexpand(prk0, "dcp1 early", th0, 32);
+  const unused = hexpand(prk0, "dcp1 early unused", th0, 32);
+  const sid = b64(hexpand(prk0, "dcp1 early sid", th0, 16));
+  // the business only receives under the first flight's key; nothing is ever sent back under it
+  return new Session(sid, now + 2 * MAX_SKEW_S, unused, k);
+}
+
+/** The business's side of dcp/hello: its session, the first flight's one-way session, and the answer. */
+export function acceptHello(kem: KEMKey, req: HelloRequest, agent: PublicIdentity, mustHybrid: boolean, now = nowS()): { session: Session; early: Session; answer: HelloAnswer } {
+  if (Math.abs(now - req.time) > MAX_SKEW_S) throw new OAError("stale", "time too far off");
+  const signed = enc.encode(canonicalWithout(req as unknown as Record<string, unknown>, "sig"));
+  agent.verify("hello", signed, String(req.sig ?? ""));
+  if (req.alg === KEM_CLASSIC && mustHybrid) throw new OAError("downgrade", "classic hello refused, both sides can do post-quantum");
+  let secret0: Uint8Array, secret1: Uint8Array, ct2: Uint8Array | null = null;
+  const f = x25519.utils.randomSecretKey();
+  try {
+    const ex = unb64(req.x25519);
+    secret0 = kem.shared(ex);
+    secret1 = x25519.getSharedSecret(f, ex);
+    if (req.alg === KEM_CLASSIC) {
+      if (req.mlkem || req.ek) throw new Error("classic hello with post-quantum parts");
+    } else if (req.alg === KEM_HYBRID) {
+      secret0 = cat(secret0, kem.decap(unb64(String(req.mlkem ?? ""))));
+      const ek = unb64(String(req.ek ?? ""));
+      if (ek.length !== 1184) throw new Error("ek");
+      const { cipherText, sharedSecret } = ml_kem768.encapsulate(ek);
+      secret1 = cat(secret1, sharedSecret);
+      ct2 = cipherText;
+    } else throw new Error("alg");
+  } catch (e) {
+    if (e instanceof OAError) throw e;
+    throw new OAError("open", "hello does not open");
+  }
+  const nonce = unb64(req.nonce);
+  if (nonce.length !== 32) throw new OAError("open", "bad nonce");
+  const th0 = sha384(signed);
+  const prk0 = extract(sha384, secret0, nonce);
+  const early = earlySession(prk0, th0, now);
+  const expires = now + SESSION_MAX_AGE_S;
+  const part: { x25519: string; mlkem?: string; expires: number } = { x25519: b64(x25519.getPublicKey(f)), expires };
+  if (ct2) part.mlkem = b64(ct2);
+  const th1 = sha384(cat(th0, enc.encode(canonicalOf(part))));
+  const prk1 = extract(sha384, secret1, prk0);
+  const ab = hexpand(prk1, "dcp1 a->b", th1, 32);
+  const ba = hexpand(prk1, "dcp1 b->a", th1, 32);
+  const confirm = hexpand(prk1, "dcp1 confirm", th1, 32);
+  const sid = b64(hexpand(prk1, "dcp1 sid", th1, 16));
+  // the business sends with b->a and receives with a->b
+  return { session: new Session(sid, expires, ba, ab), early, answer: { ...part, sid, confirm: b64(confirm) } };
 }

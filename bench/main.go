@@ -1,4 +1,4 @@
-// dcp-bench: the same store behind DCP 1.0, UCP (REST, REST signed, MCP binding), ACP and plain MCP, timed the same way.
+// dcp-bench: the same store behind DCP, UCP (REST, REST signed, MCP binding), ACP and plain MCP, timed the same way.
 //
 //	dcp-bench serve -ip 10.66.0.1 -agent https://10.66.0.2:9440 -dir ./out     (the store, in its own network namespace)
 //	dcp-bench run   -ip 10.66.0.2 -store 10.66.0.1 -dir ./out -n 1000 -warm 50 (the agent and the harness)
@@ -42,7 +42,7 @@ const (
 	portACP       = 8443
 	portMCP       = 8444
 	portDCP       = 8445
-	portDraft     = 8446 // the same business as it was under the Open Action draft of 2026-12-08, before DCP 1.0
+	portDraft     = 8446 // the same business as it was under the Open Action draft of 2026-12-08, before DCP
 	portAgent     = 9440 // the harness's receivers: UCP and ACP webhooks, the DCP agent endpoint
 	portAgentDCP  = 9441
 )
@@ -58,6 +58,8 @@ func main() {
 		run(os.Args[2:])
 	case "table":
 		table(os.Args[2:])
+	case "caps":
+		caps(os.Args[2:])
 	default:
 		log.Fatal("serve | run | table")
 	}
@@ -362,7 +364,7 @@ func run(args []string) {
 	r.acp()
 	r.mcp()
 	r.dcp(*ip, "Open Action draft (2026-12-08)", portDraft, "draft")
-	r.dcp(*ip, "DCP 1.0", portDCP, "")
+	r.dcp(*ip, "DCP", portDCP, "")
 	r.write(*label)
 }
 
@@ -624,18 +626,11 @@ func (r *runner) acp() {
 	})
 	// the whole way to «ready to pay» as two real calls, one after the other
 	r.repeat(m, proto, opJourney, func() error {
-		if err := func() error {
-			var err error
-			id, err = create(m)
-			return err
-		}(); err != nil {
-			return err
-		}
-		return func() error {
-			_, err := postJSON(m.hc, "POST", r.url(portACP, "/checkout_sessions/"+id), map[string]any{"buyer": map[string]any{"email": buyerEmail, "first_name": buyerName},
-				"fulfillment_details": map[string]any{"address": map[string]any{"line_one": buyerAddress}}, "selected_fulfillment_options": []any{map[string]any{"type": "shipping", "shipping": map[string]any{"option_id": "std"}}}}, hdr(), nil)
-			return err
-		}()
+		// one call: ACP's create takes the buyer and the address (2026-04-17, createCheckoutSession), and the store picks
+		// the shipping, as DCP's does (fairness fix, 2026-12-11; before it this row made two calls)
+		_, err := postJSON(m.hc, "POST", r.url(portACP, "/checkout_sessions"), map[string]any{"line_items": items, "buyer": map[string]any{"email": buyerEmail, "first_name": buyerName},
+			"fulfillment_details": map[string]any{"address": map[string]any{"line_one": buyerAddress}}}, hdr(), nil)
+		return err
 	})
 	var order string
 	r.completeTimed(m, proto, func() (string, error) { return create(m) }, func(cid string) error {
@@ -700,19 +695,9 @@ func (r *runner) mcp() {
 	})
 	// the whole way to «ready to pay» as two real calls, one after the other
 	r.repeat(m, proto, opJourney, func() error {
-		if err := func() error {
-			c, err := call(cs, "create_checkout", map[string]any{"items": items})
-			if err == nil {
-				id, _ = c["checkout"].(map[string]any)["id"].(string)
-			}
-			return err
-		}(); err != nil {
-			return err
-		}
-		return func() error {
-			_, err := call(cs, "update_checkout", map[string]any{"id": id, "email": buyerEmail, "name": buyerName, "address": buyerAddress})
-			return err
-		}()
+		// one call: plain MCP has no commerce spec, so its tools can take everything at once (fairness fix, 2026-12-11)
+		_, err := call(cs, "create_checkout", map[string]any{"items": items, "email": buyerEmail, "name": buyerName, "address": buyerAddress})
+		return err
 	})
 	var order string
 	r.completeTimed(m, proto, func() (string, error) {
@@ -771,7 +756,7 @@ func (r *runner) dcp(ip, proto string, port int, rev string) {
 	r.repeat(m, proto, "product lookup", func() error {
 		return done(c.Call(ctx, s, "products.get", map[string]string{"id": pickA}, oa.CallOptions{}))
 	})
-	// the two lines go into the customer's cart: the draft has one line per call, DCP 1.0 takes both in one (§9.1)
+	// the two lines go into the customer's cart: the draft has one line per call, DCP takes both in one (§9.1)
 	putLines := func() error {
 		if rev11 {
 			return done(c.Call(ctx, s, "cart.add", map[string]any{"items": []any{map[string]any{"productId": pickA, "quantity": 1}, map[string]any{"productId": pickB, "quantity": 2}}}, asWho))
@@ -802,7 +787,7 @@ func (r *runner) dcp(ip, proto string, port int, rev string) {
 	})
 	// the payment itself happens on the store's own page (the «pay» link checkout.start returns), not on the agent's
 	// wire, so DCP has no «complete with payment» row; the store then tells the agent (the last row)
-	// the whole way to «ready to pay», as the agent would really do it: the draft three calls, DCP 1.0 one pipeline
+	// the whole way to «ready to pay», as the agent would really do it: the draft three calls, DCP one pipeline
 	r.prepTimed(m, proto, opJourney, func() (string, error) { return "", clear() }, func(string) error {
 		if rev != "" {
 			if err := putLines(); err != nil {
@@ -827,7 +812,7 @@ func (r *runner) dcp(ip, proto string, port int, rev string) {
 		return done(c.Call(ctx, s, "orders.get", map[string]string{"id": order}, asWho))
 	})
 	if rev == "" {
-		r.notify("DCP 1.0", "dcp", order)
+		r.notify("DCP", "dcp", order)
 		// an agent with no endpoint: it listens on its own session and the store's call comes down that
 		lctx, stop := context.WithCancel(ctx)
 		lm := newMeter(r.dir)
@@ -842,7 +827,7 @@ func (r *runner) dcp(ip, proto string, port int, rev string) {
 			})
 		}()
 		time.Sleep(500 * time.Millisecond)
-		r.notifyOp("DCP 1.0", "dcp-listen", order, "store tells an agent that has no endpoint (listen)")
+		r.notifyOp("DCP", "dcp-listen", order, "store tells an agent that has no endpoint (listen)")
 		stop()
 	}
 }

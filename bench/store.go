@@ -150,6 +150,13 @@ func (c *Checkout) recount() {
 
 func (c *Checkout) copy() *Checkout { d := *c; d.Lines = append([]Line(nil), c.Lines...); return &d }
 
+// Checkouts is how many checkouts the store holds (the capability tests count a replayed call by it).
+func (s *Store) Checkouts() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.checkouts)
+}
+
 func (s *Store) GetCheckout(id string) (*Checkout, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

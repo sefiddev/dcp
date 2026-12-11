@@ -7,12 +7,15 @@
 package main
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 const acpVersion = "2026-04-17"
@@ -23,6 +26,26 @@ type acpServer struct {
 	token  string
 	idemMu sync.Mutex
 	idem   map[string]idemEntry
+	// signKey, when set, makes the store check ACP's RECOMMENDED request signature (rfc.agentic_checkout.md §2.1, §7:
+	// «Signature over canonical JSON and Timestamp SHOULD be verified with a bounded clock-skew window»); the algorithm
+	// is «published out-of-band», so the bench takes HMAC-SHA256 over the Timestamp and the canonical body (its best case)
+	signKey []byte
+}
+
+// acpSkew is the bounded clock-skew window a signed ACP store allows.
+const acpSkew = 5 * time.Minute
+
+// acpSign is ACP's request signature as the bench reads it: base64url(HMAC-SHA256(key, Timestamp "." canonical JSON)).
+func acpSign(key, body []byte, ts string) string {
+	var v any
+	canon := body
+	if json.Unmarshal(body, &v) == nil {
+		canon, _ = json.Marshal(v) // Go writes map keys sorted: a canonical form
+	}
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(ts + "."))
+	m.Write(canon)
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
 func (a *acpServer) session(c *Checkout) map[string]any {
@@ -69,6 +92,18 @@ func (a *acpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, 400, map[string]any{"type": "invalid_request", "code": "missing", "message": "API-Version"})
 		return
 	}
+	if a.signKey != nil && len(body) > 0 {
+		ts := r.Header.Get("Timestamp")
+		at, err := time.Parse(time.RFC3339, ts)
+		if err != nil || time.Since(at).Abs() > acpSkew {
+			writeJSONStatus(w, 401, map[string]any{"type": "invalid_request", "code": "stale_timestamp", "message": "Timestamp"})
+			return
+		}
+		if !hmac.Equal([]byte(r.Header.Get("Signature")), []byte(acpSign(a.signKey, body, ts))) {
+			writeJSONStatus(w, 401, map[string]any{"type": "invalid_request", "code": "signature_invalid", "message": "Signature"})
+			return
+		}
+	}
 	key := r.Header.Get("Idempotency-Key")
 	post := r.Method == http.MethodPost
 	sum := sha256.Sum256(body)
@@ -97,11 +132,22 @@ func (a *acpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	switch {
 	case post && p == "/checkout_sessions":
+		// ACP 2026-04-17 (openapi.agentic_checkout.yaml, createCheckoutSession): «from items and (optionally) buyer and
+		// fulfillment info», so a create may carry the buyer and the address and come back ready (fairness fix, 2026-12-11)
 		var in struct {
 			LineItems []struct {
 				ID       string `json:"id"`
 				Quantity int    `json:"quantity"`
 			} `json:"line_items"`
+			Buyer struct {
+				Email     string `json:"email"`
+				FirstName string `json:"first_name"`
+			} `json:"buyer"`
+			FulfillmentDetails struct {
+				Address struct {
+					Line1 string `json:"line_one"`
+				} `json:"address"`
+			} `json:"fulfillment_details"`
 		}
 		if json.Unmarshal(body, &in) != nil || len(in.LineItems) == 0 {
 			status, out = acpErr(400, "missing", "line_items")
@@ -115,6 +161,9 @@ func (a *acpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			status, out = acpErr(422, "invalid", err.Error())
 			break
+		}
+		if in.Buyer.Email != "" || in.FulfillmentDetails.Address.Line1 != "" {
+			c, _ = a.st.UpdateCheckout(c.ID, in.Buyer.Email, in.Buyer.FirstName, in.FulfillmentDetails.Address.Line1)
 		}
 		status, out = 201, a.session(c)
 	case strings.HasPrefix(p, "/checkout_sessions/"):

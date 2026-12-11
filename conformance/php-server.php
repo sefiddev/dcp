@@ -26,6 +26,8 @@ $srv = new Server(array(
     'sessionGet' => function ($sid) use ($dir) { $f = "$dir/s-$sid.json"; return is_file($f) ? json_decode(file_get_contents($f), true) : null; },
     'sessionPut' => function ($st, $agent) use ($dir) { file_put_contents("$dir/s-{$st['id']}.json", json_encode(array('st' => $st, 'agent' => $agent))); },
     'seen' => function ($sid, $nonce) use ($dir) { $f = "$dir/n-" . md5("$sid|$nonce"); if (is_file($f)) return true; touch($f); return false; },
+    // a keyed call's result (§13.2), in a file as a shop keeps it in its database
+    'kept' => function ($key, $value = null) use ($dir) { $f = "$dir/k-" . md5($key); if ($value === null) return is_file($f) ? json_decode(file_get_contents($f), true) : null; file_put_contents($f, json_encode($value)); return null; },
     'tools' => array(
         $tool('products.search', array('public' => true, 'read' => true), function ($c) { return Protocol::answer(Protocol::done('product-list@1', array('products' => array(array('id' => '1', 'title' => (string) $c['args']['q']))), array('mode' => 'ttl', 'ttl' => 60, 'scope' => 'public'))); }),
         $tool('cart.add', array('confirm' => 'none'), function ($c) {
@@ -36,6 +38,8 @@ $srv = new Server(array(
         $tool('addresses.add', array('signin' => 'yes'), function ($c) { return !empty($c['inputs']['postcode']) ? Protocol::answer(Protocol::done('address-list@1', array('addresses' => array()))) : Protocol::needInput('postcode', 'Postcode?', array('type' => 'object', 'properties' => array('postcode' => array('type' => 'string')))); }),
         $tool('orders.list', array('signin' => 'yes'), function () { return Protocol::answer(Protocol::refused('refused', 'No orders yet.')); }),
         $tool('boom', array(), function () { throw new RuntimeException('db down'); }),
+        // DCP 1.0's fast path (§13): a confirmed action carries a receipt
+        $tool('checkout.start', array('signin' => 'yes', 'confirm' => 'yes'), function ($c) { return Protocol::answer(Protocol::done('order@1', array('id' => 'o-' . (string) ($c['args']['addressId'] ?? ''), 'status' => 'pending', 'links' => array(array('url' => 'https://shop.example/pay', 'label' => 'Pay', 'kind' => 'pay'))))); }),
     ),
 ));
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);

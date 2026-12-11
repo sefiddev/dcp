@@ -2,6 +2,8 @@ package oa
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -215,16 +217,40 @@ func (s *Server) Discovery() ([]byte, error) {
 	return s.docBody, s.docErr
 }
 
-// ServeDiscovery serves the discovery document.
-func (s *Server) ServeDiscovery(w http.ResponseWriter, _ *http.Request) {
+// ServeDiscovery serves the discovery document, with its ETag: an agent that has it already gets 304 and no body,
+// about 0.3 kB in place of 9 kB (a hybrid document is two post-quantum keys and one hybrid signature; decision 0251).
+func (s *Server) ServeDiscovery(w http.ResponseWriter, r *http.Request) {
 	body, err := s.Discovery()
 	if err != nil {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	tag := DocETag(body)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("ETag", tag)
+	if r != nil && ETagMatch(r.Header.Get("If-None-Match"), tag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	_, _ = w.Write(body)
+}
+
+// DocETag is a document's strong ETag: the first 16 bytes of its SHA-256, base64url, quoted.
+func DocETag(body []byte) string {
+	h := sha256.Sum256(body)
+	return `"` + base64.RawURLEncoding.EncodeToString(h[:16]) + `"`
+}
+
+// ETagMatch says whether an If-None-Match header names tag (RFC 9110 §13.1.2: a list, «*», weak tags compared weakly).
+func ETagMatch(header, tag string) bool {
+	for _, t := range strings.Split(header, ",") {
+		t = strings.TrimPrefix(strings.TrimSpace(t), "W/")
+		if t == "*" || (t != "" && t == strings.TrimPrefix(tag, "W/")) {
+			return true
+		}
+	}
+	return false
 }
 
 // ServeHTTP is the endpoint: plain JSON-RPC for discovery, the handshake and public tools; sealed for the rest.

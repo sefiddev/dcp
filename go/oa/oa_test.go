@@ -43,13 +43,13 @@ type world struct {
 	calls  atomic.Int64
 }
 
-func newWorld(t *testing.T, bizHybrid, agentHybrid bool, agentPQ string) *world {
+func newWorld(t testing.TB, bizHybrid, agentHybrid bool, agentPQ string) *world {
 	t.Helper()
 	return newWorldRev(t, bizHybrid, agentHybrid, agentPQ, "")
 }
 
 // newWorldRev is newWorld with a business that speaks only an older revision ("draft", "draft+ref"), or DCP 1.0 ("").
-func newWorldRev(t *testing.T, bizHybrid, agentHybrid bool, agentPQ, rev string) *world {
+func newWorldRev(t testing.TB, bizHybrid, agentHybrid bool, agentPQ, rev string) *world {
 	t.Helper()
 	bizID, _ := oacrypto.NewIdentity(bizHybrid)
 	bizKEM, _ := oacrypto.NewKEMKey(bizHybrid)

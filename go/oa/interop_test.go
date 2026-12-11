@@ -87,12 +87,72 @@ func TestInteropWithTypeScript(t *testing.T) {
 				t.Fatalf("changes: %+v %v", p, err)
 			}
 			tl, err := c.Tools(ctx, site)
-			if err != nil || len(tl.Tools) != 5 || !tl.Tools[0].OAMeta().Public {
+			if err != nil || len(tl.Tools) != 7 || !tl.Tools[0].OAMeta().Public {
 				t.Fatalf("tools: %+v %v", tl, err)
 			}
+			fastPathTS(t, ctx, c, site, me, base)
 		})
 	}
 }
+
+// DCP 1.0's fast path (§13) against the TypeScript business (2026-12-12, decision 0251): the document says dcp 1,
+// a keyed call runs once and a reused key with other arguments is refused, a pipeline reads an earlier step, a
+// confirmed action carries a receipt the business's pinned key verifies, and the business calls a listening agent.
+func fastPathTS(t *testing.T, ctx context.Context, c *Client, site *Site, me *Claims, base string) {
+	t.Helper()
+	if site.Doc.DCP != "1" {
+		t.Fatalf("the TS business does not say dcp 1: %q", site.Doc.DCP)
+	}
+	k := NewKey()
+	a1, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: me, IdempotencyKey: k})
+	a2, err2 := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: me, IdempotencyKey: k})
+	if err != nil || err2 != nil || string(a1.StructuredContent.Data) != string(a2.StructuredContent.Data) {
+		t.Fatalf("idempotent retry: %v %v", err, err2)
+	}
+	if _, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 2}, CallOptions{Identity: me, IdempotencyKey: k}); err == nil || !strings.Contains(err.Error(), "-32014") {
+		t.Fatalf("a reused key with other arguments: %v", err)
+	}
+	steps, err := c.Pipeline(ctx, site, []Step{
+		{ID: "cart", Name: "cart.add", Arguments: json.RawMessage(`{"quantity":1}`)},
+		{ID: "order", Name: "checkout.start", Arguments: mustRaw(map[string]any{"addressId": From("cart", "/rev")})},
+	}, CallOptions{Identity: me, IdempotencyKey: NewKey()})
+	if err != nil || len(steps) != 2 || steps[1].Result == nil || !strings.Contains(string(steps[1].Result.StructuredContent.Data), `"o-1"`) {
+		t.Fatalf("pipeline: %+v %v", steps, err)
+	}
+	args := map[string]string{"addressId": "a1"}
+	r, err := c.Call(ctx, site, "checkout.start", args, CallOptions{Identity: me})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := site.Doc.SignKey()
+	host := strings.TrimPrefix(base, "http://")
+	if _, err := VerifyReceipt(key, host, c.AgentURL, "checkout.start", args, r); err != nil {
+		t.Fatalf("receipt: %v (meta %v)", err, r.Meta)
+	}
+	got := make(chan string, 1)
+	lctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() {
+		_ = c.Listen(lctx, site, func(_ context.Context, name string, a json.RawMessage) *CallResult {
+			got <- name + " " + string(a)
+			return Answer(Done("", map[string]bool{"ok": true}))
+		})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if _, err := c.Call(ctx, site, "ping.me", nil, CallOptions{Identity: me}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case s := <-got:
+		if !strings.Contains(s, "agent.hello") || !strings.Contains(s, "TS shop") {
+			t.Fatalf("listen: %s", s)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the TS business never reached the listening agent")
+	}
+}
+
+func mustRaw(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 
 // The Go client against the PHP business (conformance/php-server.php under PHP's built-in server), on the real wire.
 func TestInteropWithPHP(t *testing.T) {
@@ -157,9 +217,50 @@ func TestInteropWithPHP(t *testing.T) {
 			if r, _ = c.Call(ctx, site, "boom", nil, CallOptions{}); r.StructuredContent.Reason.Code != ReasonBusy {
 				t.Fatalf("boom: %+v", r.StructuredContent)
 			}
-			if tl, err := c.Tools(ctx, site); err != nil || len(tl.Tools) != 5 {
+			if tl, err := c.Tools(ctx, site); err != nil || len(tl.Tools) != 6 {
 				t.Fatalf("tools: %+v %v", tl, err)
 			}
+			fastPathPHP(t, ctx, c, site, me, base)
 		})
+	}
+}
+
+// DCP 1.0's fast path against the PHP business, each request a fresh PHP process (2026-12-12, decision 0251): the
+// hello (the sealed calls above already rode it), a keyed call kept across processes, a pipeline, a receipt; listen
+// is not offered by a PHP business and says so.
+func fastPathPHP(t *testing.T, ctx context.Context, c *Client, site *Site, me *Claims, base string) {
+	t.Helper()
+	if site.Doc.DCP != "1" {
+		t.Fatalf("the PHP business does not say dcp 1: %q", site.Doc.DCP)
+	}
+	k := NewKey()
+	a1, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: me, IdempotencyKey: k})
+	a2, err2 := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: me, IdempotencyKey: k})
+	if err != nil || err2 != nil || string(a1.StructuredContent.Data) != string(a2.StructuredContent.Data) {
+		t.Fatalf("idempotent retry: %v %v", err, err2)
+	}
+	if _, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 2}, CallOptions{Identity: me, IdempotencyKey: k}); err == nil || !strings.Contains(err.Error(), "-32014") {
+		t.Fatalf("a reused key with other arguments: %v", err)
+	}
+	steps, err := c.Pipeline(ctx, site, []Step{
+		{ID: "cart", Name: "cart.add", Arguments: json.RawMessage(`{"quantity":1}`)},
+		{ID: "order", Name: "checkout.start", Arguments: mustRaw(map[string]any{"addressId": From("cart", "/rev")})},
+	}, CallOptions{Identity: me, IdempotencyKey: NewKey()})
+	if err != nil || len(steps) != 2 || steps[1].Result == nil || !strings.Contains(string(steps[1].Result.StructuredContent.Data), `"o-1"`) {
+		t.Fatalf("pipeline: %+v %v", steps, err)
+	}
+	args := map[string]string{"addressId": "a1"}
+	r, err := c.Call(ctx, site, "checkout.start", args, CallOptions{Identity: me})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := site.Doc.SignKey()
+	if _, err := VerifyReceipt(key, strings.TrimPrefix(base, "http://"), c.AgentURL, "checkout.start", args, r); err != nil {
+		t.Fatalf("receipt: %v (meta %v)", err, r.Meta)
+	}
+	lctx, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	if err := c.Listen(lctx, site, func(context.Context, string, json.RawMessage) *CallResult { return nil }); err == nil || !strings.Contains(err.Error(), "-32601") {
+		t.Fatalf("listen on PHP: %v", err)
 	}
 }

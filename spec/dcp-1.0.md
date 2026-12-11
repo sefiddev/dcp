@@ -1,10 +1,10 @@
-# DCP, the Duplex Commerce Protocol, version 1.0
+# DCP, the Duplex Commerce Protocol
 
-> Sections 0 to 12 are the base every party speaks. Section 13 is the fast path (the hello, idempotency, pipelines, receipts, listen): optional for a business, and part of DCP 1.0.
+> Sections 0 to 12 are the base every party speaks. Section 13 is the fast path (the hello, idempotency, pipelines, receipts, listen): optional for a business, and part of DCP.
 
 *Two-way commerce over MCP. Called Open Action until 2026-12-10.*
 
-> **About the name and the identifiers.** The protocol was first published as the «Open Action» draft on 2026-12-08. DCP 1.0 (2026-12-10) is that draft, renamed, plus §4.7.1, the `items` of §9.1 and §13. It keeps every identifier the draft was published with (`io.github.sefiddev/open-action`, `…-commerce`, `…-identity`, `…-guest`, the `openAction` document field, `/.well-known/open-action.json`, the `oa/…` methods), because `io.github.sefiddev/open-action` is also the domain-separation context of the base handshake and of every signature (§4): renaming it would invalidate every deployed key, and rule 1 forbids that. What DCP 1.0 added is named `dcp/…` and `io.github.sefiddev/dcp…`. A business built on the draft works with every DCP 1.0 party, unchanged.
+> **About the name and the identifiers.** The protocol was first published as the «Open Action» draft on 2026-12-08. DCP (2026-12-10) is that draft, renamed, plus §4.7.1, the `items` of §9.1 and §13. It keeps every identifier the draft was published with (`io.github.sefiddev/open-action`, `…-commerce`, `…-identity`, `…-guest`, the `openAction` document field, `/.well-known/open-action.json`, the `oa/…` methods), because `io.github.sefiddev/open-action` is also the domain-separation context of the base handshake and of every signature (§4): renaming it would invalidate every deployed key, and rule 1 forbids that. What DCP added is named `dcp/…` and `io.github.sefiddev/dcp…`. A business built on the draft works with every DCP party, unchanged.
 
 > **The agent-to-business standard, both ways.** An open, post-quantum way for AI agents to act with any business, and for the business to answer back on its own — read its knowledge, use its tools, buy, book, track, built on the Model Context Protocol.
 
@@ -172,7 +172,7 @@ When an agent acts for a signed-in person, it adds to the request's `_meta`:
 
 ### 4.7.1 Identity by reference (optional)
 
-A signed identity carries a hybrid signature of about 4.4 kB, and in the Open Action draft it travelled, and was verified, on every private call. Measured on 2026-12-10 (bench/, RTT 0): a call with an identity cost 6.0 kB and 1.0 ms of the business's CPU, a call without one 1.1 kB and 0.2 ms. DCP 1.0 sends it once.
+A signed identity carries a hybrid signature of about 4.4 kB, and in the Open Action draft it travelled, and was verified, on every private call. Measured on 2026-12-10 (bench/, RTT 0): a call with an identity cost 6.0 kB and 1.0 ms of the business's CPU, a call without one 1.1 kB and 0.2 ms. DCP sends it once.
 
 - **The business answers a call that carried a full identity** with `_meta["io.github.sefiddev/open-action-identity"] = {"ref": "<reference>"}` on the result. The reference is the first 16 bytes of the SHA-256 of the identity's exact bytes, base64url without padding. A business built on the draft sends nothing, and nothing changes.
 - **The agent MAY then send** `"io.github.sefiddev/open-action-identity": {"ref": "<reference>"}` in place of the full identity, to that business, until the identity expires. It MUST NOT send a reference a business did not give it.
@@ -384,7 +384,7 @@ notice@1       {"text", "until"?}
 
 ## 11. Conformance
 
-`conformance/` holds signed test vectors (handshake, sealing, envelope, canonical JSON) and a runner. An implementation speaks the base of DCP 1.0 when it passes them all; §13 is covered by the Go SDK's own tests until its vectors are added. The budget in §8.3 is measured by the runner.
+`conformance/` holds signed test vectors (handshake, sealing, envelope, canonical JSON) and a runner. An implementation speaks the base of DCP when it passes them all; §13 is covered by the Go SDK's own tests until its vectors are added. The budget in §8.3 is measured by the runner.
 
 ## 12. What DCP leaves to MCP
 
@@ -468,4 +468,4 @@ and its result `{"answer": {"x25519": "<f_x>", "mlkem": "<ct2 to ek>", "expires"
 
 ### 13.6 What it costs, measured
 
-The benchmark in `bench/` runs one store behind DCP 1.0, the Open Action draft, UCP (REST, REST with RFC 9421 signatures, MCP binding), ACP and plain MCP, and publishes its raw data. The README's table is that run; where DCP is slower (the first call's bytes, the receipt's signature) it says so.
+The benchmark in `bench/` runs one store behind DCP, the Open Action draft, UCP (REST, REST with RFC 9421 signatures, MCP binding), ACP and plain MCP, and publishes its raw data. The README's table is that run; where DCP is slower (the first call's bytes, the receipt's signature) it says so.

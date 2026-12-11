@@ -1,8 +1,10 @@
 // Open Action v1 over MCP 2026-07-28 (spec §3, §5 to §8): discovery, the envelope, identities, the change feed,
 // notices, and a business endpoint as a fetch handler (Request → Response), so it mounts in Hono, Bun.serve or
 // any runtime with the Fetch API. Same wire as the Go SDK's package oa.
+import { sha256 } from "@noble/hashes/sha2.js";
 import { canonicalOf, canonicalWithout } from "./canon.ts";
 import {
+  acceptHello,
   acceptSession,
   b64,
   Identity,
@@ -11,6 +13,7 @@ import {
   needHybrid,
   OAError,
   PublicIdentity,
+  type HelloRequest,
   type OpenRequest,
   type PQ,
   type ReplayGuard,
@@ -25,11 +28,18 @@ export const MCP_VERSION = "2026-07-28";
 export const META_IDENTITY = "io.github.sefiddev/open-action-identity";
 export const META_GUEST = "io.github.sefiddev/open-action-guest";
 export const WELL_KNOWN = "/.well-known/open-action.json";
+// DCP 1.0's fast path (spec §13), as the Go SDK's oa/fastpath.go: the hello, idempotency, pipelines, receipts, listen
+export const EXTENSION_DCP = "io.github.sefiddev/dcp";
+export const META_IDEMPOTENCY = "io.github.sefiddev/dcp-idempotency";
+export const META_RECEIPT = "io.github.sefiddev/dcp-receipt";
+export const IDEMPOTENCY_LIFE_S = 24 * 3600;
+export const MAX_PIPELINE = 16;
+export const MAX_LISTEN_S = 25;
 export const SEALED_TYPE = "application/oa-sealed";
 export const MAX_BODY = 1 << 20;
 const MAX_IDENTITY_S = 300;
 
-export const Code = { parse: -32700, invalidRequest: -32600, noMethod: -32601, invalidParams: -32602, internal: -32603, sessionNeeded: -32010, sessionUnknown: -32011, refused: -32012, headerMismatch: -32020, unsupportedVersion: -32022 } as const;
+export const Code = { parse: -32700, invalidRequest: -32600, noMethod: -32601, invalidParams: -32602, internal: -32603, sessionNeeded: -32010, sessionUnknown: -32011, refused: -32012, headerMismatch: -32020, unsupportedVersion: -32022, idempotencyConflict: -32014, earlyRefused: -32015 } as const;
 
 // MCP's own _meta keys (2026-07-28, basic/versioning): every request of MCP's methods carries the first two
 export const META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
@@ -80,6 +90,7 @@ export interface InputRequest {
 }
 export interface CallResult {
   resultType?: "complete" | "input_required";
+  _meta?: Record<string, unknown>;
   content?: { type: "text"; text: string }[];
   structuredContent?: Envelope;
   isError?: boolean;
@@ -309,6 +320,8 @@ export interface ServerOptions {
   log?: (level: "warn" | "error", msg: string, extra?: Record<string, unknown>) => void;
   /** Browser origins allowed to call (MCP: a present, unknown Origin is refused with 403). */
   allowOrigins?: string[];
+  /** "draft": speak only the Open Action draft (no §13); by default the business speaks DCP 1.0 in full. */
+  legacy?: "draft";
 }
 
 type RPC = { jsonrpc: "2.0"; id?: unknown; result?: unknown; error?: { code: number; message: string; data?: unknown } };
@@ -354,16 +367,23 @@ export class OpenActionServer {
         keys: { sign: [{ kid: o.signKid, alg: o.identity.public().alg, pub: o.identity.public().encode() }], kem },
         ...(o.notices ? { notices: o.notices } : {}),
         ...(o.profiles ? { profiles: o.profiles } : {}),
+        // a business that speaks DCP 1.0 in full (§13) says so, signed with the rest; an agent uses §13 only then
+        ...(o.legacy === "draft" ? {} : { dcp: "1" }),
       },
       o.identity,
     );
     this.docText = JSON.stringify(this.doc);
   }
 
-  /** The discovery document to serve at WELL_KNOWN. */
-  discovery(): Response {
-    return new Response(this.docText, { headers: { "content-type": "application/json", "cache-control": "public, max-age=3600" } });
+  /** The discovery document to serve at WELL_KNOWN, with its ETag; give the request and an agent that has the
+   * document already gets 304 and no body (about 0.3 kB in place of 9 kB; the Go SDK does the same). */
+  discovery(req?: Request): Response {
+    this.docTag ??= docETag(this.docText);
+    const headers = { "content-type": "application/json", "cache-control": "public, max-age=3600", etag: this.docTag };
+    if (req && etagMatch(req.headers.get("if-none-match") ?? "", this.docTag)) return new Response(null, { status: 304, headers });
+    return new Response(this.docText, { headers });
   }
+  private docTag?: string;
 
   private log(level: "warn" | "error", msg: string, extra?: Record<string, unknown>) {
     this.o.log?.(level, msg, extra);
@@ -385,7 +405,7 @@ export class OpenActionServer {
       } catch {
         /* the handler answers the parse error */
       }
-      const out = await this.handle(text, null, "", req.headers.get("mcp-protocol-version") ?? "");
+      const out = await this.handle(text, null, "", req.headers.get("mcp-protocol-version") ?? "", path);
       return json(out, out.error && BAD_REQUEST.has(out.error.code) ? 400 : 200);
     }
     const sid = req.headers.get("oa-session") ?? "";
@@ -404,12 +424,12 @@ export class OpenActionServer {
       this.log("warn", "open action: sealed message refused", { err: String(e) });
       return json(rpcErr(null, Code.sessionUnknown, "message refused"));
     }
-    const out = await this.handle(plain, sess, got.agent, "");
+    const out = await this.handle(plain, sess, got.agent, "", path);
     const m = sess.seal("POST", path, JSON.stringify(out));
     return new Response(m.body, { headers: { "content-type": SEALED_TYPE, "oa-session": m.session, "oa-nonce": m.nonce, "oa-time": String(m.time), "cache-control": "no-store" } });
   }
 
-  private async handle(text: string, sess: Session | null, agent: string, header: string): Promise<RPC> {
+  private async handle(text: string, sess: Session | null, agent: string, header: string, path = ""): Promise<RPC> {
     let req: { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> };
     try {
       req = JSON.parse(text);
@@ -433,20 +453,28 @@ export class OpenActionServer {
           const v = LEGACY_VERSIONS.includes(asked) || asked === MCP_VERSION ? asked : LEGACY_VERSIONS[0];
           return ok(req.id, {
             protocolVersion: v,
-            capabilities: { tools: {}, resources: {}, extensions: { [EXTENSION]: { version: "1", profiles: this.o.profiles ?? [], pq: this.pq, changes: !!this.o.feed } } },
+            capabilities: { tools: {}, resources: {}, extensions: this.extensions() },
             serverInfo: { name: this.o.name, version: this.o.version ?? "1" },
           });
         }
         case "server/discover":
           return done({
             supportedVersions: [MCP_VERSION],
-            capabilities: { tools: {}, resources: {}, extensions: { [EXTENSION]: { version: "1", profiles: this.o.profiles ?? [], pq: this.pq, changes: !!this.o.feed } } },
+            capabilities: { tools: {}, resources: {}, extensions: this.extensions() },
             _meta: { [META_SERVER_INFO]: { name: this.o.name, version: this.o.version ?? "1" } },
             ttlMs: 3_600_000,
             cacheScope: "public",
           });
         case "oa/session.open":
           return await this.sessionOpen(req.id, p as unknown as OpenRequest);
+        case "dcp/hello":
+          if (!this.full) return rpcErr(req.id, Code.noMethod, "method not found");
+          return await this.hello(req.id, p, path);
+        case "dcp/pipeline":
+        case "dcp/listen":
+          if (!this.full) return rpcErr(req.id, Code.noMethod, "method not found");
+          if (!sess) return rpcErr(req.id, Code.sessionNeeded, "this needs a sealed session");
+          return req.method === "dcp/listen" ? await this.listenCall(req.id, p, agent) : await this.pipeline(req.id, p, agent, path);
         case "tools/list":
           return done({
             tools: [...this.tools.values()].map((t) => ({
@@ -523,15 +551,149 @@ export class OpenActionServer {
       }
     }
     if (t.meta.signin === "yes" && !call.identity) return ok(id, answer(needs("signin", "Sign in first.")));
+    const run = async (): Promise<CallResult> => {
+      try {
+        const r = await t.handle(call);
+        return r.structuredContent && !r.content ? answer(r.structuredContent) : r;
+      } catch (e) {
+        this.log("error", "open action: tool failed", { tool: t.name, err: String(e) });
+        throw e;
+      }
+    };
     let res: CallResult;
+    const key = idempotencyKey(meta);
     try {
-      res = await t.handle(call);
-    } catch (e) {
-      this.log("error", "open action: tool failed", { tool: t.name, err: String(e) });
+      if (key && sealed && this.full) {
+        // the same key is the same call: it runs once, and a retry gets the first answer (§13.2)
+        const kept = await this.results.once(agent + "\0" + key, argsHash(t.name, call.args), run);
+        if (kept === "conflict") return rpcErr(id, Code.idempotencyConflict, "this idempotency key was used with another request");
+        res = { ...kept, _meta: undefined };
+      } else res = await run();
+    } catch {
       res = answer(refused("busy", "The shop did not answer; try again in a moment.", { retryAfter: 5 }));
     }
-    if (res.structuredContent && !res.content) res = answer(res.structuredContent);
+    // a receipt for what the person said yes to: the business's signature over the request and its answer (§13.4)
+    if (this.full && sealed && t.meta.confirm === "yes" && res.structuredContent?.status === "done") {
+      const time = Math.floor(Date.now() / 1000);
+      const sig = this.o.identity.sign("receipt", receiptBytes(agent, this.o.host, t.name, call.args, res.structuredContent, time));
+      res = { ...res, _meta: { ...(res._meta ?? {}), [META_RECEIPT]: { time, sig } } };
+    }
+    if (res._meta === undefined) delete res._meta;
     return ok(id, { resultType: "complete", ...res });
+  }
+
+  // ───── DCP 1.0's fast path (§13) ─────
+
+  private get full(): boolean {
+    return this.o.legacy !== "draft";
+  }
+
+  private extensions(): Record<string, unknown> {
+    const x: Record<string, unknown> = { [EXTENSION]: { version: "1", profiles: this.o.profiles ?? [], pq: this.pq, changes: !!this.o.feed } };
+    if (this.full) x[EXTENSION_DCP] = { version: "1.0", hello: true, idempotency: true, pipeline: true, receipts: true, listen: true };
+    return x;
+  }
+
+  private results = new KeptResults();
+
+  /** dcp/hello (§13.1): one round trip to a session, the first call inside it. */
+  private async hello(id: unknown, p: Record<string, unknown>, path: string): Promise<RPC> {
+    const h = p.hello as HelloRequest | undefined;
+    if (!h || typeof h !== "object") return rpcErr(id, Code.invalidParams, "bad dcp/hello");
+    const kem = this.o.kems[String(h.kid ?? "")];
+    if (!kem) return rpcErr(id, Code.refused, "unknown kid");
+    const a = await this.o.agents(String(h.agent ?? ""));
+    if (!a) return rpcErr(id, Code.refused, "unknown agent");
+    let accepted: ReturnType<typeof acceptHello>;
+    try {
+      const must = needHybrid(this.pq, this.o.identity.hybrid && kem.hybrid, a.pq, a.hybrid);
+      accepted = acceptHello(kem, h, a.sign, must);
+    } catch (e) {
+      this.log("warn", "dcp: hello refused", { agent: h.agent, err: String(e) });
+      return rpcErr(id, Code.refused, "hello refused");
+    }
+    // a hello is taken once: a resent one (with its early request) is refused inside the clock window, and the clock after
+    if (await this.o.replay.seen("hello\0" + h.agent, h.nonce, 2 * MAX_SKEW_S + 60)) return rpcErr(id, Code.refused, "hello already used");
+    const { session, early, answer: ans } = accepted;
+    await this.o.sessions.put(session.store(), h.agent);
+    const out: { answer: typeof ans; early?: { nonce: string; time: number; body: string } } = { answer: ans };
+    const e = p.early as { nonce?: string; time?: number; body?: string } | undefined;
+    if (e && typeof e === "object") {
+      let resp: RPC;
+      let plain = "";
+      try {
+        plain = await early.open("POST", path, { session: early.id, nonce: String(e.nonce ?? ""), time: Number(e.time), body: unb64(String(e.body ?? "")) as Uint8Array<ArrayBuffer> }, null);
+      } catch {
+        plain = "";
+      }
+      if (!plain) resp = rpcErr(null, Code.earlyRefused, "the early request did not open");
+      else if (!this.earlyAllowed(plain)) resp = rpcErr(null, Code.earlyRefused, "only a read or a keyed call may ride the hello; send it in the session");
+      else resp = await this.handle(plain, session, h.agent, "", path);
+      const m = session.seal("POST", path, JSON.stringify(resp));
+      out.early = { nonce: m.nonce, time: m.time, body: b64(m.body) };
+    }
+    return ok(id, out);
+  }
+
+  /** The first flight has no forward secrecy: it carries a call to a tool marked read, or a keyed call (§13.1). */
+  private earlyAllowed(plain: string): boolean {
+    try {
+      const r = JSON.parse(plain) as { method?: string; params?: { name?: string; _meta?: Record<string, unknown> } };
+      if (r.method !== "tools/call") return false;
+      const t = this.tools.get(String(r.params?.name ?? ""));
+      return !!t && (!!t.meta.read || !!idempotencyKey(r.params?._meta ?? {}));
+    } catch {
+      return false;
+    }
+  }
+
+  /** dcp/pipeline (§13.3): a chain of calls in one round trip; a step may read an earlier step's result. */
+  private async pipeline(id: unknown, p: Record<string, unknown>, agent: string, path: string): Promise<RPC> {
+    const steps = p.steps as { id?: string; name?: string; arguments?: unknown }[] | undefined;
+    if (!Array.isArray(steps) || steps.length === 0 || steps.length > MAX_PIPELINE) return rpcErr(id, Code.invalidParams, "bad dcp/pipeline");
+    const meta = (p._meta ?? {}) as Record<string, unknown>;
+    const baseKey = idempotencyKey(meta);
+    const data = new Map<string, unknown>();
+    const out: { id: string; result?: unknown; error?: unknown }[] = [];
+    for (const st of steps) {
+      if (!st.id || !st.name) return rpcErr(id, Code.invalidParams, "a step needs an id and a name");
+      if (data.has(st.id)) return rpcErr(id, Code.invalidParams, "step ids must differ");
+      let args: unknown = st.arguments ?? {};
+      try {
+        args = resolveFrom(structuredClone(args), data);
+      } catch (e) {
+        out.push({ id: st.id, error: { code: Code.invalidParams, message: String((e as Error).message) } });
+        break;
+      }
+      const m: Record<string, unknown> = { ...meta };
+      // each step is kept under its own key, so a retried pipeline runs nothing twice
+      if (baseKey) m[META_IDEMPOTENCY] = baseKey + ":" + st.id;
+      const resp = await this.call(id, { name: st.name, arguments: args, _meta: m }, true, agent);
+      if (resp.error) {
+        out.push({ id: st.id, error: resp.error });
+        break;
+      }
+      const res = resp.result as CallResult;
+      out.push({ id: st.id, result: res });
+      if (res.structuredContent?.status !== "done") break; // needs something, or refused: the agent decides
+      data.set(st.id, res.structuredContent.data ?? null);
+    }
+    void path;
+    return ok(id, { resultType: "complete", steps: out });
+  }
+
+  private listen = new Listeners();
+
+  /** Tell asks an agent that listens (one with no endpoint of its own) to run one of its tools, down its own sealed
+   * session (§13.5), and waits for the result. */
+  tell(agent: string, name: string, args: unknown, timeoutMs = 60_000): Promise<CallResult> {
+    return this.listen.tell(agent, name, args, timeoutMs);
+  }
+
+  private async listenCall(id: unknown, p: Record<string, unknown>, agent: string): Promise<RPC> {
+    const results = Array.isArray(p.results) ? (p.results as { id?: string; result?: CallResult }[]) : [];
+    const calls = await this.listen.take(agent, results, Math.min(Number(p.wait ?? 0) || 0, MAX_LISTEN_S));
+    return ok(id, { resultType: "complete", calls });
   }
 }
 
@@ -576,3 +738,145 @@ export class Notifier {
 }
 
 export { b64, unb64 };
+
+/** A document's strong ETag: the first 16 bytes of its SHA-256, base64url, quoted (as the Go SDK's DocETag). */
+export function docETag(text: string): string {
+  return `"${b64(sha256(new TextEncoder().encode(text)).subarray(0, 16))}"`;
+}
+
+/** Whether an If-None-Match header names tag (RFC 9110 §13.1.2: a list, «*», weak tags compared weakly). */
+export function etagMatch(header: string, tag: string): boolean {
+  return header.split(",").some((t) => {
+    const v = t.trim().replace(/^W\//, "");
+    return v === "*" || (v !== "" && v === tag.replace(/^W\//, ""));
+  });
+}
+
+// ───── §13 helpers ─────
+
+function idempotencyKey(meta: Record<string, unknown>): string {
+  const k = meta[META_IDEMPOTENCY];
+  return typeof k === "string" && k.length <= 128 ? k : "";
+}
+
+function argsHash(name: string, args: unknown): string {
+  return b64(sha256(new TextEncoder().encode(name + "\0" + canonicalOf(args ?? {}))));
+}
+
+/** The canonical JSON a receipt signs (§13.4): who asked, the host, the tool, the arguments, the answer, the time. */
+export function receiptBytes(agent: string, business: string, tool: string, args: unknown, result: Envelope, time: number): Uint8Array {
+  return new TextEncoder().encode(canonicalOf({ agent, business, tool, arguments: args ?? {}, result, time }));
+}
+
+/** The results of keyed calls, a day each: a key runs once, a key with another request is a conflict. */
+class KeptResults {
+  private m = new Map<string, { hash: string; until: number; done: Promise<CallResult | null> }>();
+  async once(key: string, hash: string, run: () => Promise<CallResult>): Promise<CallResult | "conflict"> {
+    const now = Date.now();
+    const k = this.m.get(key);
+    if (k && k.until > now) {
+      const res = await k.done;
+      if (k.hash !== hash) return "conflict";
+      if (res) return res;
+      // the first run failed: this one is the first again
+    }
+    if (this.m.size > 200_000) for (const [id, v] of this.m) if (v.until <= now) this.m.delete(id);
+    let finish!: (r: CallResult | null) => void;
+    const entry = { hash, until: now + IDEMPOTENCY_LIFE_S * 1000, done: new Promise<CallResult | null>((r) => (finish = r)) };
+    this.m.set(key, entry);
+    try {
+      const res = await run();
+      finish(res);
+      return res;
+    } catch (e) {
+      this.m.delete(key);
+      finish(null);
+      throw e;
+    }
+  }
+}
+
+/** A JSON Pointer (RFC 6901) in a decoded JSON value. */
+function pointer(v: unknown, path: string): { found: boolean; value?: unknown } {
+  if (path === "") return { found: true, value: v };
+  if (!path.startsWith("/")) return { found: false };
+  for (const raw of path.slice(1).split("/")) {
+    const tok = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+    if (Array.isArray(v)) {
+      const i = Number(tok);
+      if (!/^\d+$/.test(tok) || i >= v.length) return { found: false };
+      v = v[i];
+    } else if (v && typeof v === "object" && tok in (v as Record<string, unknown>)) v = (v as Record<string, unknown>)[tok];
+    else return { found: false };
+  }
+  return { found: true, value: v };
+}
+
+/** Replaces every {"$from", "path"} by the value it names in an earlier step's data. */
+function resolveFrom(v: unknown, data: Map<string, unknown>): unknown {
+  if (Array.isArray(v)) return v.map((x) => resolveFrom(x, data));
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    const keys = Object.keys(o);
+    if (keys.length === 2 && typeof o.$from === "string" && typeof o.path === "string") {
+      if (!data.has(o.$from)) throw new Error(`dcp: step ${JSON.stringify(o.$from)} has no result to read`);
+      const got = pointer(data.get(o.$from), o.path);
+      if (!got.found) throw new Error(`dcp: nothing at ${JSON.stringify(o.path)} in step ${JSON.stringify(o.$from)}`);
+      return got.value;
+    }
+    for (const k of keys) o[k] = resolveFrom(o[k], data);
+  }
+  return v;
+}
+
+type Told = { id: string; name: string; arguments: unknown; answer: (r: CallResult) => void };
+
+/** The calls a business wants listening agents to run (§13.5). */
+class Listeners {
+  private seq = 0;
+  private queued = new Map<string, Told[]>();
+  private waiting = new Map<string, Told>();
+  private wake = new Map<string, () => void>();
+
+  tell(agent: string, name: string, args: unknown, timeoutMs: number): Promise<CallResult> {
+    return new Promise((resolve, reject) => {
+      const c: Told = { id: "t" + ++this.seq, name, arguments: args ?? {}, answer: resolve };
+      this.queued.set(agent, [...(this.queued.get(agent) ?? []), c]);
+      this.wake.get(agent)?.();
+      setTimeout(() => {
+        this.waiting.delete(c.id);
+        this.queued.set(agent, (this.queued.get(agent) ?? []).filter((x) => x !== c));
+        reject(new Error("dcp: the agent did not listen in time"));
+      }, timeoutMs).unref?.();
+    });
+  }
+
+  async take(agent: string, results: { id?: string; result?: CallResult }[], waitS: number): Promise<{ id: string; name: string; arguments: unknown }[]> {
+    for (const r of results) {
+      const c = r.id ? this.waiting.get(r.id) : undefined;
+      if (c && r.result) {
+        this.waiting.delete(c.id);
+        c.answer(r.result);
+      }
+    }
+    const grab = () => {
+      const q = this.queued.get(agent) ?? [];
+      this.queued.delete(agent);
+      for (const c of q) this.waiting.set(c.id, c);
+      return q.map(({ id, name, arguments: a }) => ({ id, name, arguments: a }));
+    };
+    let calls = grab();
+    if (calls.length === 0 && waitS > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, waitS * 1000);
+        this.wake.set(agent, () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      this.wake.delete(agent);
+      calls = grab();
+    }
+    return calls;
+  }
+}

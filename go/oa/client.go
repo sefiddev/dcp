@@ -124,6 +124,7 @@ type Site struct {
 	Doc      *Document
 	Endpoint *url.URL
 	Fetched  time.Time
+	ETag     string // the document's ETag, asked back with If-None-Match on the hourly refresh (decision 0251)
 }
 
 func (c *Client) now() time.Time {
@@ -147,20 +148,33 @@ var ErrKeyChanged = errors.New("open action: the business's key changed; confirm
 // https://<host>/.well-known/open-action.json). A document is kept for an hour.
 func (c *Client) Discover(ctx context.Context, docURL string) (*Site, error) {
 	c.mu.Lock()
-	if s, ok := c.sites[docURL]; ok && c.now().Sub(s.Fetched) < time.Hour {
+	prev, had := c.sites[docURL]
+	if had && c.now().Sub(prev.Fetched) < time.Hour {
 		c.mu.Unlock()
-		return s, nil
+		return prev, nil
 	}
 	c.mu.Unlock()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, docURL, nil)
 	if err != nil {
 		return nil, err
 	}
+	if had && prev.ETag != "" {
+		req.Header.Set("If-None-Match", prev.ETag)
+	}
 	resp, err := c.http().Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && had && prev.ETag != "" {
+		// the same signed document: already verified against the pin, so only its time moves
+		s := *prev
+		s.Fetched = c.now()
+		c.mu.Lock()
+		c.sites[docURL] = &s
+		c.mu.Unlock()
+		return &s, nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("open action: discovery: HTTP %d", resp.StatusCode)
 	}
@@ -190,7 +204,7 @@ func (c *Client) Discover(ctx context.Context, docURL string) (*Site, error) {
 			c.Pins.Keep(docURL, k)
 		}
 	}
-	s := &Site{URL: docURL, Doc: doc, Endpoint: ep, Fetched: c.now()}
+	s := &Site{URL: docURL, Doc: doc, Endpoint: ep, Fetched: c.now(), ETag: resp.Header.Get("ETag")}
 	c.mu.Lock()
 	if c.sites == nil {
 		c.sites = map[string]*Site{}

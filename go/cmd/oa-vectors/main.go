@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/sefiddev/dcp/go/oa"
 	"github.com/sefiddev/dcp/go/oacrypto"
 )
 
@@ -83,6 +84,12 @@ func main() {
 		canon[in] = string(must(oacrypto.Canonical([]byte(in))))
 	}
 	out["canonical"] = canon
+	// the discovery document's ETag (decision 0251): every SDK gives the same tag for the same bytes
+	etags := map[string]string{}
+	for _, in := range []string{`{"openAction":"1","name":"سفید"}`, ``, `{"a":1}`} {
+		etags[in] = oa.DocETag([]byte(in))
+	}
+	out["etag"] = etags
 	b := must(json.MarshalIndent(out, "", "  "))
 	if err := os.WriteFile("../conformance/vectors.json", append(b, '\n'), 0o644); err != nil {
 		panic(err)

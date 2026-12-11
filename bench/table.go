@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-var tableCols = []string{"DCP 1.0", "UCP REST", "UCP REST signed", "UCP MCP binding", "ACP", "MCP (official Go SDK)"}
+var tableCols = []string{"DCP", "UCP REST", "UCP REST signed", "UCP MCP binding", "ACP", "MCP (official Go SDK)"}
 
 var tableRows = []string{
 	"first call (new connection + discovery + product)",
@@ -54,6 +54,9 @@ func table(args []string) {
 			proto := r[0]
 			if proto == "UCP" { // the webhook rows are filed under the protocol's name alone
 				proto = "UCP REST"
+			}
+			if proto == "DCP 1.0" { // runs before 2026-12-11 named the column with its version; the name is «DCP» now
+				proto = "DCP"
 			}
 			k := proto + "|" + r[1]
 			c := cells[k]

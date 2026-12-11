@@ -1,0 +1,5 @@
+label=rtt80ms-20261211-1844 n=500 warm=50 delay_each_way_ms=40
+Linux 7.0.0-44-generic x86_64
+6
+go version go1.27.4 linux/amd64
+	github.com/modelcontextprotocol/go-sdk v1.9.1
