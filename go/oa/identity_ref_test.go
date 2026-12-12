@@ -1,6 +1,8 @@
 package oa
 
 import (
+	"github.com/sefiddev/dcp/go/oacrypto"
+
 	"context"
 	"encoding/json"
 	"sync"
@@ -37,13 +39,60 @@ func TestIdentityByReference(t *testing.T) {
 		t.Fatal("the first call must carry the full signed identity")
 	}
 	second := call()
-	if refOf(seen[1]) == "" || len(seen[1]) > 64 {
+	// §4.7.1 with tickets (§4.8): the reference is the identity itself, sealed for this agent without its signature:
+	// a few hundred bytes instead of 4.6 kB, and nothing kept on the business
+	if refOf(seen[1]) == "" || len(seen[1]) > 512 {
 		t.Fatalf("the second call must carry only the reference, got %d bytes", len(seen[1]))
 	}
 	if _, again := second.Meta[MetaIdentity]; again {
 		t.Fatal("a call by reference needs no reference back")
 	}
+	if len(w.srv.ids.held) != 0 {
+		t.Fatal("a business with tickets keeps no identity")
+	}
+	// a restart forgets nothing: another instance with the same identity opens the reference
+	w.srv.tickets = &oacrypto.Tickets{Seed: w.srv.Identity.Seed()}
+	call()
+	if refOf(seen[len(seen)-1]) == "" {
+		t.Fatal("after a restart the reference must still serve")
+	}
+	// a reference is the presenting agent's alone, and dies with its identity
+	ref := refOf(first.Meta[MetaIdentity])
+	if _, err := w.srv.tickets.OpenRef(ref, "https://other.example/.well-known/open-action.json", time.Now()); err == nil {
+		t.Fatal("another agent must not reach this identity by its reference")
+	}
+	if _, err := w.srv.tickets.OpenRef(ref, w.client.AgentURL, time.Now().Add(MaxIdentityLife+time.Minute)); err == nil {
+		t.Fatal("a reference must not outlive its identity")
+	}
+}
 
+// the same with a business that keeps references itself (no tickets): the reference is 16 bytes, kept until it expires
+func TestIdentityByKeptReference(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, true, true, "preferred")
+	who := &Claims{Phone: "09120000000", Via: "business"}
+	var seen []json.RawMessage
+	w.srv.Tools = append(w.srv.Tools, Tool{Def: ToolDef{Name: "whoami"}, Meta: ToolMeta{Signin: "yes"},
+		Handle: func(_ context.Context, c *Call) (*CallResult, error) {
+			seen = append(seen, c.Meta[MetaIdentity])
+			return Answer(Done("who@1", map[string]string{"phone": c.Identity.Phone})), nil
+		}})
+	w.srv.once = sync.Once{}
+	w.srv.setup()
+	w.srv.tickets = nil
+	call := func() *CallResult {
+		t.Helper()
+		r, err := w.client.Call(ctx, w.site, "whoami", nil, CallOptions{Identity: who})
+		if err != nil || r.StructuredContent.Status != StatusDone {
+			t.Fatalf("call: %v %+v", err, r)
+		}
+		return r
+	}
+	first := call()
+	call()
+	if refOf(seen[1]) == "" || len(seen[1]) > 64 {
+		t.Fatalf("the second call must carry only the 16-byte reference, got %d bytes", len(seen[1]))
+	}
 	// the business forgot (a restart): it says so, the client sends the full identity once, the caller sees nothing
 	w.srv.ids = identities{}
 	call()
@@ -54,15 +103,10 @@ func TestIdentityByReference(t *testing.T) {
 	if refOf(seen[len(seen)-1]) == "" {
 		t.Fatal("and the reference again after it")
 	}
-
-	// a reference is the presenting agent's alone
 	if _, has := w.srv.ids.get("https://other.example/.well-known/open-action.json", refOf(first.Meta[MetaIdentity]), time.Now()); has {
 		t.Fatal("another agent must not reach this identity by its reference")
 	}
-
-	// it dies with the identity
-	later := time.Now().Add(MaxIdentityLife + time.Minute)
-	if _, has := w.srv.ids.get(w.client.AgentURL, refOf(first.Meta[MetaIdentity]), later); has {
+	if _, has := w.srv.ids.get(w.client.AgentURL, refOf(first.Meta[MetaIdentity]), time.Now().Add(MaxIdentityLife+time.Minute)); has {
 		t.Fatal("a reference must not outlive its identity")
 	}
 }

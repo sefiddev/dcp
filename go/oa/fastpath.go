@@ -479,7 +479,7 @@ func (s *Server) hello(ctx context.Context, req Request) *Response {
 	if !found {
 		return rpcErr(req.ID, CodeRefused, "unknown kid")
 	}
-	if s.Agents == nil || s.Sessions == nil {
+	if s.Agents == nil || (s.Sessions == nil && s.tickets == nil) {
 		return rpcErr(req.ID, CodeRefused, "sessions are off")
 	}
 	a, err := s.Agents.Agent(ctx, h.Agent)
@@ -500,7 +500,7 @@ func (s *Server) hello(ctx context.Context, req Request) *Response {
 	if s.Replay != nil && s.Replay.Seen("hello\x00"+h.Agent, h.Nonce, 2*oacrypto.MaxSkew+time.Minute) {
 		return rpcErr(req.ID, CodeRefused, "hello already used")
 	}
-	if err := s.Sessions.Put(ctx, sess.Store(), h.Agent); err != nil {
+	if err := s.keepSession(ctx, sess, h.Agent); err != nil {
 		return rpcErr(req.ID, CodeInternal, "session store")
 	}
 	out := helloResult{Answer: ans}

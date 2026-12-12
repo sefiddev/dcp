@@ -49,6 +49,8 @@ const MCP_METHODS = new Set(["server/discover", "tools/list", "tools/call", "res
 export class OpenActionClient {
   private sites = new Map<string, Site>();
   private sessions = new Map<string, Session>();
+  /** §4.8: each site's session ticket, when it gave one */
+  private tickets = new Map<string, string>();
   private id = 0;
   private readonly f: typeof fetch;
 
@@ -103,7 +105,11 @@ export class OpenActionClient {
   }
 
   private async plain(site: Site, method: string, params: Record<string, unknown>): Promise<unknown> {
-    const r = await this.f(site.endpoint, { method: "POST", body: this.request(method, params), headers: { "content-type": "application/json", "mcp-protocol-version": MCP_VERSION, "mcp-method": method }, signal: AbortSignal.timeout(15_000) });
+    const handshake = method === "oa/session.open" || method === "dcp/hello";
+    const headers: Record<string, string> = { "content-type": "application/json", "mcp-protocol-version": MCP_VERSION, "mcp-method": method };
+    if (handshake) headers["oa-tickets"] = "1"; // §4.8: this client carries its session, so the business keeps none
+    const r = await this.f(site.endpoint, { method: "POST", body: this.request(method, params), headers, signal: AbortSignal.timeout(15_000) });
+    if (handshake) this.tickets.set(site.url, r.headers.get("oa-ticket") ?? "");
     return OpenActionClient.decode(await r.text());
   }
 
@@ -135,7 +141,10 @@ export class OpenActionClient {
       const sess = await this.session(site, attempt > 0);
       const path = site.endpoint.pathname;
       const m = sess.seal("POST", path, body);
-      const r = await this.f(site.endpoint, { method: "POST", body: m.body, headers: { "content-type": SEALED_TYPE, "mcp-protocol-version": MCP_VERSION, "oa-session": m.session, "oa-nonce": m.nonce, "oa-time": String(m.time) }, signal: AbortSignal.timeout(20_000) });
+      const sh: Record<string, string> = { "content-type": SEALED_TYPE, "mcp-protocol-version": MCP_VERSION, "oa-session": m.session, "oa-nonce": m.nonce, "oa-time": String(m.time) };
+      const tk = this.tickets.get(site.url);
+      if (tk) sh["oa-ticket"] = tk;
+      const r = await this.f(site.endpoint, { method: "POST", body: m.body, headers: sh, signal: AbortSignal.timeout(20_000) });
       const raw = new Uint8Array(await r.arrayBuffer());
       if (r.headers.get("content-type") !== SEALED_TYPE) {
         try {

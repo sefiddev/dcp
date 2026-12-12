@@ -5,7 +5,8 @@
 - **Both ways.** The agent calls the store, and the store calls the agent back, even an agent with no public address.
 - **Sealed.** Beyond TLS, every message is encrypted and authenticated end to end, with keys from a hybrid X25519 + ML-KEM-768 handshake.
 - **Post-quantum.** Hybrid key exchange and hybrid signatures (Ed25519 + ML-DSA-65). None of UCP, ACP or MCP names any.
-- **Light on a small host.** On a real WooCommerce store with one vCPU, a sealed DCP read costs the host what a plain JSON read costs (59 ms, against 59 to 61 for UCP and MCP: WordPress itself is most of it), and a day of a million store operations is the lightest of the four: 16.2 CPU hours, against 16.6 for UCP and 23.3 for MCP. [Measured](#lightness-on-a-cheap-woocommerce-host).
+- **Light on a small host.** On a real WooCommerce store with one vCPU, a sealed DCP read costs the host what a plain JSON read costs (about 53 to 59 ms for every protocol: WordPress itself is most of it), and a day of a million store operations costs 16.4 CPU hours, the same as plain UCP, against 16.9 for signed UCP and 23.7 for MCP, and leaves half UCP's database rows. [Measured](#lightness-on-a-cheap-woocommerce-host).
+- **Nothing kept per agent.** A store hands each agent its session as a sealed ticket and answers reads without remembering them, so any of its servers answers any request with nothing shared between them. With 100 requests in flight, one core answers 21,756 sealed product reads a second: 2.2 times plain MCP, 2.8 times signed UCP. [Measured](#capacity-100-requests-at-once).
 - **Built for many calls.** A session and the first call in one round trip; a retried order runs once; several dependent calls in one round trip; a signed receipt for every confirmed order.
 - **Reaches every agent.** Through the [bridge](#reach-every-agent-from-one-dcp-store), one DCP store is also a UCP (REST, MCP and A2A), ACP and plain MCP store.
 - **Three SDKs.** Go, TypeScript and PHP (WordPress and WooCommerce), all passing the same conformance vectors and tested against each other on the wire.
@@ -31,8 +32,9 @@ Each row from the protocols' own published specs (UCP 2026-08-25, ACP 2026-04-17
 
 | | DCP | [UCP](https://ucp.dev/latest/specification/overview/) | [ACP](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol) | [MCP](https://modelcontextprotocol.io/specification/2026-07-28) |
 |---|---|---|---|---|
-| A day of a million store operations on a one-vCPU WooCommerce host ([measured](#lightness-on-a-cheap-woocommerce-host)) | **16.2 CPU hours, 4.8 GB** | 16.6 h, 4.8 GB; signed: 16.7 h, 5.1 GB | not comparable: its catalog is a feed outside the protocol | 23.3 h, 8.3 GB: a session opened per conversation |
-| Store operations one vCPU answers in a day ([measured](#lightness-on-a-cheap-woocommerce-host)) | **414 thousand** | 404 thousand; signed: 403 thousand | not comparable | 288 thousand |
+| A day of a million store operations on a one-vCPU WooCommerce host ([measured](#lightness-on-a-cheap-woocommerce-host)) | **16.4 CPU hours, 40 thousand rows left** | 16.4 h, 80 thousand rows; signed: 16.9 h | not comparable: its catalog is a feed outside the protocol | 23.7 h: a session opened per conversation |
+| Sealed or signed requests one core answers, 100 in flight ([measured](#capacity-100-requests-at-once)) | **21,756 product reads a second**, every message sealed | 7,644 signed (31,035 with nothing signed) | n/a: no catalog in the protocol | 10,046 |
+| State a business keeps per agent | **none**: the session is a ticket the agent carries, reads are not remembered ([§4.8](spec/dcp-1.0.md), [§4.5](spec/dcp-1.0.md)) | none, and nothing sealed | none, and nothing sealed | a session per client, by default |
 | Post-quantum key exchange and signatures | **yes**: X25519 + ML-KEM-768, Ed25519 + ML-DSA-65 ([§4](spec/dcp-1.0.md)) | none named (ES256, ES384, EdDSA) | none named | none named |
 | Messages encrypted beyond TLS | **yes**: every message, AES-256-GCM ([§4.5](spec/dcp-1.0.md)) | no: optional request signatures | no: an optional request signature | no |
 | A middlebox that ends TLS ([measured](#what-a-middlebox-can-do)) | **can do 0 of 5 things** | 2 of 5 with signatures on, 4 without | 3 of 5 with its signature on, 4 without | 5 of 5 |
@@ -48,9 +50,10 @@ Each row from the protocols' own published specs (UCP 2026-08-25, ACP 2026-04-17
 
 ## Where DCP is not ahead
 
+- **Against plain JSON with nothing sealed.** With 100 requests in flight, UCP with no signatures answers 31,035 reads a second on one core and DCP 21,756: sealing every message costs about 14 µs a request. Against UCP signed, as it recommends, DCP answers 2.8 times as many.
 - **A confirmed order costs the host more.** The store signs a post-quantum receipt for every order the buyer said yes to: a checkout made ready to pay is 117 ms of the host's CPU, against 75 to 77 for ACP and MCP (UCP takes 131 over its two requests). At 2% of a day's work it is under 0.3 CPU hours in a million operations.
 - **The first contact** costs 21.6 kB against 2.8 to 4.9 kB, and 125 ms of the host against 106 for UCP: two post-quantum keys and a hybrid handshake, once per agent and store a day. The document's hourly refresh is a 304 of 737 bytes.
-- **Rows kept.** 59 thousand rows at the end of a day of a million operations (one replay window's nonces, a day of keyed answers); UCP keeps 80 thousand, plain MCP none, because it has neither replay protection nor idempotency.
+- **CPU on a WordPress host is a tie with plain UCP.** A day of a million operations is 16.4 CPU hours for both (runs vary by about 3%); DCP is ahead of signed UCP and MCP, not of UCP with nothing signed. Plain MCP keeps no rows at all, because it has neither replay protection nor idempotency.
 - **Adoption.** UCP and ACP have the large platforms behind them. DCP runs in production between one agent (Sefid) and its stores.
 - **Payment by the agent.** DCP has none, by design. A protocol that lets the agent pay can finish a purchase without the buyer opening a page.
 - **Outside review.** None yet; [`SECURITY-REVIEW.md`](SECURITY-REVIEW.md) says what a reviewer should check and what we tested ourselves.
@@ -76,47 +79,67 @@ On a real store (Ketab-e Jam, 2026-12-11), every door passed: catalog, a checkou
 
 ### Lightness on a cheap WooCommerce host
 
-DCP's aim is a protocol a small shop's host can carry at millions of requests a day, not speed. The test is what each request really costs such a host, and from that, a day of a million: a real WordPress 7.2 and WooCommerce 11.3.2 on PHP 8.5-FPM with **one vCPU and 512 MB**, MariaDB 11.8 on 256 MB, 200 products. DCP goes through the Sefid WooCommerce plugin (3.8.0); UCP, ACP and MCP through small WordPress doors over the very same store functions, each at the best its spec allows. Each request's own CPU is read inside PHP, its bytes on the wire (HTTP headers included, no TLS: TLS costs every protocol the same). 200 runs per cell, 60 for a first contact; 0 failed. [How it was measured](#how-it-was-measured).
+DCP's aim is a protocol a small shop's host can carry at millions of requests a day, not speed. The test is what each request really costs such a host, and from that, a day of a million: a real WordPress 7.2 and WooCommerce 11.3.2 on PHP 8.5-FPM with **one vCPU and 512 MB**, MariaDB 11.8 on 256 MB, 200 products. DCP goes through the Sefid WooCommerce plugin (3.9.0: tickets, reads unremembered); UCP, ACP and MCP through small WordPress doors over the very same store functions, each at the best its spec allows. Each request's own CPU is read inside PHP, its bytes on the wire (HTTP headers included, no TLS: TLS costs every protocol the same). 200 runs per cell, 60 for a first contact; 0 failed. [How it was measured](#how-it-was-measured).
 
 **One request.** Each cell: the host's CPU · bytes both ways.
 
 | | DCP | UCP REST | UCP REST signed (RFC 9421) | ACP | ACP signed | MCP |
 |---|---|---|---|---|---|---|
-| First contact: the document, then one product | 125.5 ms · 21.6 kB | 106.1 ms · 2.8 kB | as UCP REST | n/a | n/a | 159.3 ms · 4.9 kB (3 requests) |
-| Hourly refresh of the document | 67.0 ms · 737 B (a 304) | 52.8 ms · 1.2 kB | as UCP REST | n/a | n/a | n/a |
-| Catalog search, 10 products | 59.1 ms · 7.7 kB | 60.7 ms · 8.5 kB | 60.5 ms · 8.8 kB | n/a (a feed) | n/a | 59.3 ms · 13.9 kB |
-| One product | 53.8 ms · 2.1 kB | 56.5 ms · 1.7 kB | 55.0 ms · 2.0 kB | n/a | n/a | 55.4 ms · 2.3 kB |
-| Order status | 55.7 ms · 1.9 kB | 55.8 ms · 1.1 kB | 56.6 ms · 1.3 kB | n/a | n/a | 56.5 ms · 1.7 kB |
-| A checkout ready to pay (2 lines, buyer, address) | 117.5 ms · 7.3 kB | 130.9 ms · 3.7 kB (2 requests) | 134.7 ms · 4.4 kB (2 requests) | 76.9 ms · 2.1 kB | 77.0 ms · 2.2 kB | 74.6 ms · 2.7 kB |
+| First contact: the document, then one product | 126.5 ms · 21.9 kB | 108.5 ms · 2.8 kB | as UCP REST | n/a | n/a | 161.6 ms · 4.9 kB (3 requests) |
+| Hourly refresh of the document | 66.9 ms · 737 B (a 304) | 52.9 ms · 1.2 kB | as UCP REST | n/a | n/a | n/a |
+| Catalog search, 10 products | 59.2 ms · 8.0 kB | 58.8 ms · 8.5 kB | 60.2 ms · 8.8 kB | n/a (a feed) | n/a | 59.2 ms · 13.9 kB |
+| One product | 53.0 ms · 2.4 kB | 53.9 ms · 1.7 kB | 56.9 ms · 2.0 kB | n/a | n/a | 54.7 ms · 2.3 kB |
+| Order status | 57.0 ms · 2.4 kB | 56.5 ms · 1.1 kB | 58.0 ms · 1.3 kB | n/a | n/a | 57.5 ms · 1.7 kB |
+| A checkout ready to pay (2 lines, buyer, address) | 129.0 ms · 7.9 kB | 144.1 ms · 3.7 kB (2 requests) | 143.5 ms · 4.4 kB (2 requests) | 88.9 ms · 2.1 kB | 87.3 ms · 2.2 kB | 87.5 ms · 2.7 kB |
 
-About 52 ms of every request, whatever the protocol, is WordPress and WooCommerce starting. DCP's sealing, hybrid session and identity add nothing measurable to a read; its post-quantum receipt adds about 43 ms to a confirmed order.
+About 52 ms of every request, whatever the protocol, is WordPress and WooCommerce starting. DCP's sealing, hybrid session and identity add nothing measurable to a read; its post-quantum receipt adds about 41 ms to a confirmed order.
 
 **A day.** The work is store operations by agents in the mix Sefid's agent really asked of a WooCommerce-sized shop over two days (48% catalog search, 12% one product, 38% order status, 2% a checkout); 100 agent identities a day, each opening one DCP session and refreshing the document hourly; 4 operations per conversation (a plain MCP client opens a session for each); the host sized for a peak hour 2.5 times the average, at 70% of its CPU.
 
 | A day of a million store operations | HTTP requests | CPU hours | Bandwidth | vCPUs at the peak hour | Rows kept at the day's end |
 |---|---|---|---|---|---|
-| DCP | 1.00 million | **16.2** | **4.8 GB** | **2.5** | 59 thousand |
-| UCP REST | 1.02 million | 16.6 | 4.8 GB | 2.5 | 80 thousand |
-| UCP REST signed | 1.02 million | 16.7 | 5.1 GB | 2.5 | 80 thousand |
-| MCP | 1.50 million | 23.3 | 8.3 GB | 3.5 | 0 |
+| DCP | 1.00 million | **16.4** | 5.2 GB | **2.5** | **40 thousand** |
+| UCP REST | 1.02 million | 16.4 | 4.8 GB | 2.5 | 80 thousand |
+| UCP REST signed | 1.02 million | 16.9 | 5.1 GB | 2.6 | 80 thousand |
+| MCP | 1.50 million | 23.7 | 8.3 GB | 3.6 | 0 |
 
-At ten million a day: DCP 24.2 vCPUs at the peak hour, UCP 24.7, UCP signed 24.8, MCP 34.8. One vCPU answers 414 thousand store operations a day with DCP, 404 thousand with UCP, 403 thousand with UCP signed, 288 thousand with MCP. ACP is left out of the day: its catalog is a product feed outside the protocol.
+At ten million a day: DCP 24.5 vCPUs at the peak hour, UCP 24.5, UCP signed 25.1, MCP 35.3. One vCPU answers 409 thousand store operations a day with DCP, 409 thousand with UCP, 398 thousand with UCP signed, 284 thousand with MCP. ACP is left out of the day: its catalog is a product feed outside the protocol.
 
-**What made it light (2026-12-12, the same host and day).** The first run found DCP the heaviest but one. Four changes, in all three SDKs where they apply and in plugin 3.8.0:
+**What made it light (2026-12-12, the same host and day).** The first run found DCP the heaviest but one. Six changes, in all three SDKs where they apply and in the plugin:
 
-| A day of a million | Plugin 3.7.0 | The key made only when signing, no text copy when sealed | 3.8.0: also identity by reference, nonces in their own table |
-|---|---|---|---|
-| CPU hours | 21.0 | 17.7 | **16.2** |
-| Bandwidth | 10.0 GB | 6.6 GB | **4.8 GB** |
-| Rows kept | 2.04 million | 2.04 million | **59 thousand** |
-| Catalog search | 71.8 ms · 14.3 kB | 58.4 ms · 7.7 kB | 59.1 ms · 7.7 kB |
+| A day of a million | Plugin 3.7.0 | The key made only when signing, no text copy when sealed | 3.8.0: identity by reference, nonces in their own table | 3.9.0: tickets, reads unremembered, one row per keyed chain |
+|---|---|---|---|---|
+| CPU hours | 21.0 | 17.7 | 16.2 | **16.4** |
+| Bandwidth | 10.0 GB | 6.6 GB | 4.8 GB | **5.2 GB** |
+| Rows left at the day's end | 2.16 million | 2.16 million | 179 thousand | **40 thousand** |
+| Catalog search | 71.8 ms · 14.3 kB | 58.4 ms · 7.7 kB | 59.1 ms · 7.7 kB | 59.2 ms · 8.0 kB |
 
 1. **The post-quantum signing key** (ML-DSA-65) was made from its seed on every request, about 10 ms of pure PHP on that vCPU; now only when something is signed.
 2. **A sealed answer carried its data twice,** as JSON text for plain MCP clients and as structure; only a DCP client reads a sealed answer, so the text copy is gone ([§6.1](spec/dcp-1.0.md)).
 3. **The buyer's signed identity was verified on every call** by the PHP SDK; now once, then by reference ([§4.7.1](spec/dcp-1.0.md)), as the Go SDK already did.
-4. **Each sealed message's nonce was two rows in WordPress's options table,** kept until WordPress's daily clean-up: two million rows a day at a million requests, on the table every page reads. Now one 20-byte row in its own table, swept after its 11-minute window.
+4. **Each sealed message's nonce was two rows in WordPress's options table,** kept until WordPress's daily clean-up: two million rows a day at a million requests, on the table every page reads. Now one 20-byte row in its own table, swept after its 11-minute window, and only for writes ([§4.5](spec/dcp-1.0.md)).
+5. **The session and the identity were rows too;** now the agent carries the session as a sealed ticket and the identity as a sealed reference ([§4.8](spec/dcp-1.0.md)): no session or identity rows at all.
+6. **A keyed checkout of four steps kept four answers;** now one, written after each step, so a chain cut halfway and sent again still runs nothing twice. (The first count here missed these rows and said 59 thousand for 3.8.0; it was 179 thousand.)
 
-The three runs: [`bench/results/light-20261212-0716-plugin-3.7.0.md`](bench/results/light-20261212-0716-plugin-3.7.0.md), [`…-0723-lazy-key-no-text-copy.md`](bench/results/light-20261212-0723-lazy-key-no-text-copy.md), [`…-0734-plugin-3.8.0.md`](bench/results/light-20261212-0734-plugin-3.8.0.md), each beside its raw numbers.
+The four runs: [`bench/results/light-20261212-0716-plugin-3.7.0.md`](bench/results/light-20261212-0716-plugin-3.7.0.md), [`…-0723-lazy-key-no-text-copy.md`](bench/results/light-20261212-0723-lazy-key-no-text-copy.md), [`…-0734-plugin-3.8.0.md`](bench/results/light-20261212-0734-plugin-3.8.0.md), [`…-0930-plugin-3.9.0.md`](bench/results/light-20261212-0930-plugin-3.9.0.md), each beside its raw numbers. Runs of the same plugin vary by about 3% in CPU.
+
+### Capacity: 100 requests at once
+
+What one core of a store answers when an agent keeps 100 requests in flight. Each protocol's store from [`bench/`](bench) runs alone in its own process over TLS 1.3, pinned to one core (`taskset`, `GOMAXPROCS=1`); the load comes from another process on two other cores: 100 workers released together behind one barrier, each sending its next request the moment its last one is answered, 10 s measured after 2 s of warm-up. Each cell: requests a second · p50 / p99 · the store's own CPU per request; 0 errors in every cell. The «wave» is 100 requests released at the same instant until the last answers (median of 20) in [the raw report](bench/results/capacity-20261212-0907.md).
+
+| One core | Product lookup | Order status (signed-in) | Create checkout (2 lines) | Memory at the end | Nonces remembered |
+|---|---|---|---|---|---|
+| **DCP, tickets** | **21,756/s** · 3.95 / 15.13 ms · 44 µs | **17,436/s** · 4.94 / 19.43 ms · 56 µs | **16,920/s** · 4.62 / 21.08 ms · 56 µs | 104 MB | 201,486 (writes only) |
+| DCP, session kept, every nonce remembered | 22,591/s · 3.39 / 16.33 ms · 41 µs | 17,786/s · 4.08 / 20.11 ms · 52 µs | 16,852/s · 4.40 / 20.08 ms · 55 µs | 220 MB | 686,642 |
+| UCP REST | 31,035/s · 2.38 / 13.71 ms · 30 µs | 31,407/s · 2.28 / 14.74 ms · 29 µs | 18,176/s · 3.68 / 24.92 ms · 51 µs | 1,150 MB | 0 |
+| UCP REST signed (RFC 9421) | 7,644/s · 12.95 / 26.98 ms · 131 µs | 7,851/s · 12.67 / 26.36 ms · 127 µs | 6,569/s · 15.04 / 33.58 ms · 152 µs | 342 MB | 0 |
+| ACP | n/a | n/a | 18,436/s · 4.08 / 23.68 ms · 52 µs | 714 MB | 0 |
+| MCP (official Go SDK) | 10,046/s · 9.49 / 21.45 ms · 99 µs | 7,867/s · 12.31 / 25.82 ms · 127 µs | 5,791/s · 16.08 / 43.85 ms · 173 µs | 92 MB | 0 |
+
+- **Tickets cost nothing and remove the shared store.** DCP with tickets answers as many requests as DCP keeping its sessions in this one process's memory, the best case for a kept session (21,756 against 22,591 reads, 16,920 against 16,852 writes), with half the memory and a third of the nonces; and unlike it, four instances behind a round-robin balancer with nothing shared answer every request of one agent (`TestTicketsFourInstancesNoSharedState`). A kept session on many servers needs a shared store and a network round trip per request; opening a ticket is about a microsecond, and an instance keeps the last 8,192 it opened ready.
+- **On four cores** (the load still from two, which also seal DCP's requests and become the limit): DCP 30,049 reads a second, UCP 35,623, UCP signed 15,914, MCP 14,690.
+- **At a million sites.** At 44 µs of protocol work a sealed read, a million sites with five million requests a day each (58 million a second on average) spend about 2,550 cores on DCP in all, against about 5,700 for MCP and 7,600 for signed UCP; each site's own work comes on top, as the WooCommerce test above shows.
+- The UCP and ACP stores here keep every request's idempotent answer in memory (their specs' rule), hence their memory; MCP's SDK keeps its sessions.
 
 ### What a middlebox can do
 
@@ -215,6 +238,8 @@ DCP has had no outside cryptographic review. [`SECURITY-REVIEW.md`](SECURITY-REV
 - **The day** is built from the medians by `lightReport` ([`bench/light_model.go`](bench/light_model.go)); its assumptions are written above the table and in the code. `dcp-bench light-report <raw.json>` makes the report again from a run's raw file.
 - **What it does not show:** a host with a page cache or a persistent object cache in front of WordPress changes every column alike; the UCP, ACP and MCP doors are ours, written from their specs, not Google's, Shopify's, OpenAI's or Stripe's code; one machine (the EU test box, 6 cores, the PHP container held to one).
 - **Speed is not compared any more** (2026-12-12): a post-quantum protocol is not meant to be faster, and DCP's aim is lightness. The speed runs of 2026-12-10 and 2026-12-11 stay in [`bench/results/`](bench/results); the first had given ACP and plain MCP two requests where their specs allow one, and this page then said «93 ms against 162 ms for UCP, ACP and MCP», which was wrong for ACP and MCP.
+
+**Capacity** ([`bench/capacity.go`](bench/capacity.go), `taskset -c 4,5 ./dcp-bench capacity -dir out -conc 100 -secs 10 -cores "0;0-3"`): each store started alone by `dcp-bench serve-one`, pinned with `taskset` and `GOMAXPROCS`; its own CPU read with `getrusage` inside it before and after each cell; «DCP, session kept» is the same store with an agent that does not ask for a ticket and `GuardReads` on (every nonce remembered, the rule before 2026-12-12). One machine (the EU test box, 6 cores, Linux), shared with other work at low load.
 
 **The middlebox** ([`bench/caps.go`](bench/caps.go), `./dcp-bench caps`): the servers of [`bench/srv_ucp.go`](bench/srv_ucp.go), [`bench/srv_acp.go`](bench/srv_acp.go), [`bench/srv_mcp.go`](bench/srv_mcp.go) (the official Go SDK 1.9.1) and [`bench/srv_dcp.go`](bench/srv_dcp.go), each at the best its spec allows, over TLS 1.3 with a server that ends TLS between the agent and the store; the same answers on macOS and Linux.
 

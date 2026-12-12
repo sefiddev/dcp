@@ -23,7 +23,7 @@ The mix of Sefid's real calls to Ketab-e Jam (48% search, 12% one product, 38% o
 
 | | HTTP requests | CPU hours | Bandwidth | vCPUs at the peak hour | Rows the protocol leaves in the database by the day's end |
 |---|---|---|---|---|---|
-| DCP | 1.00 million | 17.7 | 6.6 GB | 2.7 | 2.04 million |
+| DCP | 1.00 million | 17.7 | 6.6 GB | 2.7 | 2.16 million |
 | UCP REST | 1.02 million | 16.4 | 4.8 GB | 2.5 | 80 thousand |
 | UCP REST signed | 1.02 million | 16.7 | 5.1 GB | 2.5 | 80 thousand |
 | MCP | 1.50 million | 23.5 | 8.3 GB | 3.5 | 0 |
@@ -34,7 +34,7 @@ The mix of Sefid's real calls to Ketab-e Jam (48% search, 12% one product, 38% o
 
 | | HTTP requests | CPU hours | Bandwidth | vCPUs at the peak hour | Rows the protocol leaves in the database by the day's end |
 |---|---|---|---|---|---|
-| DCP | 10.00 million | 176.4 | 66.3 GB | 26.3 | 20.40 million |
+| DCP | 10.00 million | 176.4 | 66.3 GB | 26.3 | 21.60 million |
 | UCP REST | 10.20 million | 163.6 | 47.8 GB | 24.4 | 800 thousand |
 | UCP REST signed | 10.20 million | 166.4 | 50.7 GB | 24.8 | 800 thousand |
 | MCP | 15.00 million | 235.0 | 83.2 GB | 35.0 | 0 |

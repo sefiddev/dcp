@@ -3,7 +3,7 @@
 import { gcm } from "@noble/ciphers/aes.js";
 import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { expand, extract } from "@noble/hashes/hkdf.js";
-import { sha384 } from "@noble/hashes/sha2.js";
+import { sha256, sha384 } from "@noble/hashes/sha2.js";
 import { randomBytes } from "@noble/hashes/utils.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
@@ -415,4 +415,68 @@ export function acceptHello(kem: KEMKey, req: HelloRequest, agent: PublicIdentit
   const sid = b64(hexpand(prk1, "dcp1 sid", th1, 16));
   // the business sends with b->a and receives with a->b
   return { session: new Session(sid, expires, ba, ab), early, answer: { ...part, sid, confirm: b64(confirm) } };
+}
+
+// ───── session tickets and sealed references (spec §4.8, §4.7.1): a business that keeps nothing per agent ─────
+// The same wire form as the Go SDK's oacrypto.Tickets: "t1.<day>.<base64url(nonce ‖ ciphertext ‖ tag)>", a reference
+// "r1.…"; the day key is HKDF-SHA256(identity seed, salt "dcp1 ticket", info "day:<n>"); today's and yesterday's open.
+interface TicketBody {
+  agent: string;
+  exp: number;
+  id?: string;
+  recv?: string;
+  send?: string;
+  claims?: string;
+}
+
+export class Tickets {
+  private keys = new Map<number, Uint8Array>();
+  constructor(private readonly seed: Uint8Array) {}
+  private key(day: number): Uint8Array {
+    let k = this.keys.get(day);
+    if (!k) {
+      k = expand(sha256, extract(sha256, this.seed, enc.encode("dcp1 ticket")), enc.encode("day:" + day), 32);
+      this.keys = new Map([[day, k]]);
+    }
+    return k;
+  }
+  private seal(kind: string, body: TicketBody, now: number): string {
+    const day = Math.floor(now / 86400);
+    const nonce = randomBytes(12);
+    const ct = gcm(this.key(day), nonce, enc.encode("dcp1 " + kind + "\n" + day)).encrypt(enc.encode(JSON.stringify(body)));
+    return kind + "." + day + "." + b64(cat(nonce, ct));
+  }
+  private open(kind: string, s: string, now: number): TicketBody | null {
+    const [k, d, body] = s.split(".");
+    if (s.split(".").length !== 3 || k !== kind || s.length > 4096 || !d || !body || !/^\d+$/.test(d)) return null;
+    const parts = [k, d, body] as const;
+    const day = Number(d),
+      today = Math.floor(now / 86400);
+    if (day !== today && day !== today - 1) return null;
+    try {
+      const raw = unb64(parts[2]);
+      if (raw.length < 28) return null;
+      const b = JSON.parse(dec.decode(gcm(this.key(day), raw.subarray(0, 12), enc.encode("dcp1 " + kind + "\n" + parts[1])).decrypt(raw.subarray(12)))) as TicketBody;
+      return b && typeof b === "object" && Number(b.exp) > now ? b : null;
+    } catch {
+      return null;
+    }
+  }
+  /** The session's state for its agent to carry. */
+  sealTicket(st: StoredSession, agent: string, now = nowS()): string {
+    return this.seal("t1", { agent, exp: st.expires, id: st.id, recv: st.recv, send: st.send }, now);
+  }
+  openTicket(s: string, now = nowS()): { st: StoredSession; agent: string } | null {
+    const b = this.open("t1", s, now);
+    if (!b || !b.id) return null;
+    return { st: { id: b.id, expires: b.exp, send: b.send ?? "", recv: b.recv ?? "" }, agent: b.agent };
+  }
+  /** A verified identity (its claims, without the signature) sealed for the agent that presented it. */
+  sealRef(agent: string, claimsJson: string, exp: number, now = nowS()): string {
+    return this.seal("r1", { agent, claims: claimsJson, exp }, now);
+  }
+  openRef(s: string, agent: string, now = nowS()): string | null {
+    const b = this.open("r1", s, now);
+    return b && b.agent === agent && b.claims ? b.claims : null;
+  }
 }

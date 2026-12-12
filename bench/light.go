@@ -158,7 +158,8 @@ func light(args []string) {
 	out := fs.String("out", "results", "where the results go")
 	guard := fs.String("guard", "options", "where the plugin keeps nonces: options (3.7) or table (3.8)")
 	_ = fs.Parse(args)
-	lightGuardTable = *guard == "table"
+	lightGuardTable = *guard == "table" || *guard == "stateless"
+	lightStateless = *guard == "stateless"
 	ctx := context.Background()
 	d := newLightDriver(*base)
 
@@ -480,7 +481,8 @@ func lightAgain(args []string) {
 	if len(args) < 1 {
 		log.Fatal("light-report <light-raw-*.json> [table]")
 	}
-	lightGuardTable = len(args) > 1 && args[1] == "table"
+	lightGuardTable = len(args) > 1 && (args[1] == "table" || args[1] == "stateless")
+	lightStateless = len(args) > 1 && args[1] == "stateless"
 	b, err := os.ReadFile(args[0])
 	must(err)
 	var raw struct {

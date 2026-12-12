@@ -10,8 +10,9 @@ DCP has had no outside cryptographic review. This file is the package for one: w
 4. **Trust (§3).** Keys pinned on first contact; a change taken only when signed by the pinned key or confirmed by the owner.
 5. **Customer identity (§4.7) and identity by reference (§4.7.1).** Signed claims, 300 s, bound to the business host; a reference bound to the agent's sealed sessions.
 6. **Receipts (§13.4).** A hybrid signature over the canonical JSON of the agent, host, tool, arguments, result and time.
-7. **Canonical JSON (§4.6, RFC 8785).** Every signature depends on it, in three SDKs.
-8. **The three SDKs agreeing:** Go (`go/`), TypeScript (`ts/`), PHP (`php/`, hybrid only on PHP 8.1+ with `paragonie/pqcrypto_compat`).
+7. **Session tickets and sealed references (§4.8, 2026-12-12).** The session's keys sealed with AES-256-GCM under a day key derived by HKDF-SHA256 from the business's identity seed, carried by the agent; a verified identity sealed the same way and bound to the agent. Reads answered without a nonce record (§4.5).
+8. **Canonical JSON (§4.6, RFC 8785).** Every signature depends on it, in three SDKs.
+9. **The three SDKs agreeing:** Go (`go/`), TypeScript (`ts/`), PHP (`php/`, hybrid only on PHP 8.1+ with `paragonie/pqcrypto_compat`).
 
 ## Questions we want answered
 
@@ -21,6 +22,8 @@ DCP has had no outside cryptographic review. This file is the package for one: w
 - **Downgrade.** Classic sessions are allowed only when one side's signed document says `pq: none` or has no hybrid key. Does trust on first use leave a downgrade path we missed?
 - **GCM nonces.** Random 96-bit nonces under one key for up to 24 hours: what message budget should a session enforce?
 - **Canonical JSON across SDKs.** Any input where Go, TypeScript and PHP disagree is a signature bypass or a denial of service. The vectors hold 10 canonical cases; what classes are missing?
+- **Tickets.** Is deriving the ticket key from the identity seed (HKDF, a distinct salt and a per-day info) sound, or should a ticket key be its own secret? A day key opens a day's sessions: what does its loss expose beyond what the identity seed's loss already does? Random 96-bit nonces under one day key for every ticket of a busy business: what ticket budget per day?
+- **Replayed reads.** A sealed read is answered again within the clock window with no nonce record (§4.5, as RFC 8470 allows safe requests in early data). Is anything learned from a replay of a sealed read (its answer's size, timing, an effect a tool marked `read` should not have)?
 - **Side channels.** None assessed: constant-time comparisons are used where we know to, nothing more.
 
 ## What we tested ourselves (2026-12-11)

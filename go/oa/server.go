@@ -124,18 +124,24 @@ func (m *MemorySessions) Get(_ context.Context, sid string) (oacrypto.Stored, st
 
 // Server is an Open Action business endpoint.
 type Server struct {
-	Doc       Document // name, endpoint, pq, notices and profiles; keys are filled from Identity and KEMs
-	Host      string   // this business's host, the aud of identities
-	Identity  *oacrypto.Identity
-	KEMs      map[string]*oacrypto.KEMKey // by kid; the first published is Doc.Keys.KEM[0]
-	SignKID   string
-	Agents    Agents
-	Sessions  Sessions
-	Replay    oacrypto.ReplayGuard
-	Tools     []Tool
-	Knowledge Knowledge
-	Feed      Feed
-	Version   string
+	Doc      Document // name, endpoint, pq, notices and profiles; keys are filled from Identity and KEMs
+	Host     string   // this business's host, the aud of identities
+	Identity *oacrypto.Identity
+	KEMs     map[string]*oacrypto.KEMKey // by kid; the first published is Doc.Keys.KEM[0]
+	SignKID  string
+	Agents   Agents
+	Sessions Sessions
+	Replay   oacrypto.ReplayGuard
+	// KeepSessions keeps each session here even when its agent carries it as a ticket (§4.8): for a business that
+	// seals notices to its agents down their own sessions (§3.1); without it a ticketed session is kept nowhere
+	KeepSessions bool
+	// GuardReads remembers every sealed message's nonce, reads too: DCP's rule before 2026-12-12 (§4.5 now lets reads
+	// go unremembered); for a business that wants it, and for measuring the difference
+	GuardReads bool
+	Tools      []Tool
+	Knowledge  Knowledge
+	Feed       Feed
+	Version    string
 	// Path is the endpoint's public path, which sealed messages are bound to, when a proxy in front rewrites it
 	// (default: the request's own path).
 	Path string
@@ -148,9 +154,11 @@ type Server struct {
 	// leave it empty.
 	Legacy string
 
-	ids     identities // verified identities by agent and reference (1.1, §4.7.1)
-	results results    // results kept by idempotency key (2, §13.2)
-	listen  listeners  // calls waiting for agents that listen (2, §13.5)
+	ids     identities        // verified identities by agent and reference (1.1, §4.7.1)
+	tickets *oacrypto.Tickets // session tickets and sealed references (§4.8): nothing kept per agent
+	opened  openedTickets     // tickets this instance opened lately: a cache, never the truth
+	results results           // results kept by idempotency key (2, §13.2)
+	listen  listeners         // calls waiting for agents that listen (2, §13.5)
 	Log     *slog.Logger
 	Now     func() time.Time
 
@@ -176,6 +184,9 @@ func (s *Server) log() *slog.Logger {
 
 func (s *Server) setup() {
 	s.once.Do(func() {
+		if s.Identity != nil && s.full() {
+			s.tickets = &oacrypto.Tickets{Seed: s.Identity.Seed()}
+		}
 		s.byName = map[string]*Tool{}
 		for i := range s.Tools {
 			t := &s.Tools[i]
@@ -284,7 +295,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusAccepted) // a notification has no answer
 			return
 		}
+		var ticketOut string
+		if r.Header.Get("OA-Tickets") == "1" && s.tickets != nil {
+			ctx = context.WithValue(ctx, ticketKey{}, &ticketOut) // §4.8: this agent carries its session
+		}
 		resp := s.handle(ctx, body, nil, "", r.Header.Get("MCP-Protocol-Version"))
+		if ticketOut != "" {
+			w.Header().Set("OA-Ticket", ticketOut)
+		}
 		status := http.StatusOK
 		if resp.Error != nil {
 			switch resp.Error.Code {
@@ -299,17 +317,41 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid := r.Header.Get("OA-Session")
-	st, agent, ok := s.Sessions.Get(ctx, sid)
+	var st oacrypto.Stored
+	var agent string
+	ok := false
+	// §4.8: the session the agent carries, opened with today's or yesterday's key; else the one kept here
 	var sess *oacrypto.Session
-	if ok {
-		sess, err = oacrypto.Load(st, s.now())
+	if tk := r.Header.Get("OA-Ticket"); tk != "" && s.tickets != nil {
+		// an instance that opened this ticket lately has its session ready (the keys, the ciphers); any other opens it
+		if c, hit := s.opened.get(tk, s.now()); hit && c.sess.ID == sid {
+			sess, agent, ok = c.sess, c.agent, true
+		} else if got, a, err := s.tickets.OpenTicket(tk, s.now()); err == nil && got.ID == sid {
+			if sess, err = oacrypto.Load(got, s.now()); err == nil {
+				agent, ok = a, true
+				s.opened.put(tk, sess, a)
+			}
+		}
+	}
+	if !ok && s.Sessions != nil {
+		st, agent, ok = s.Sessions.Get(ctx, sid)
+		if ok {
+			sess, err = oacrypto.Load(st, s.now())
+		}
 	}
 	if !ok || err != nil {
 		writeJSON(w, rpcErr(nil, CodeSessionUnknown, "session unknown or expired"))
 		return
 	}
 	t, _ := strconv.ParseInt(r.Header.Get("OA-Time"), 10, 64)
-	plain, err := sess.Open(r.Method, path, oacrypto.Sealed{Session: sid, Nonce: r.Header.Get("OA-Nonce"), Time: t, Body: body}, s.Replay, s.now())
+	nonce := r.Header.Get("OA-Nonce")
+	plain, err := sess.Open(r.Method, path, oacrypto.Sealed{Session: sid, Nonce: nonce, Time: t, Body: body}, nil, s.now())
+	// §4.5: a message that changes anything is refused the second time its nonce is seen; one that only reads is
+	// answered again (its answer is sealed to the agent, a replay changes nothing), so 98% of a store's day keeps no
+	// memory at all
+	if err == nil && s.Replay != nil && (s.GuardReads || !s.readOnly(plain)) && s.Replay.Seen(sid, nonce, oacrypto.ReplayWindow) {
+		err = oacrypto.ErrReplay
+	}
 	if err != nil {
 		s.log().Warn("open action: sealed message refused", "err", err)
 		writeJSON(w, rpcErr(nil, CodeSessionUnknown, "message refused"))
@@ -489,7 +531,7 @@ func (s *Server) discover() any {
 func (s *Server) extensions() map[string]any {
 	x := map[string]any{Extension: map[string]any{"version": "1", "identityRef": !s.draft(), "profiles": s.Doc.Profiles, "pq": s.Doc.PQ, "changes": s.Feed != nil}}
 	if s.full() {
-		x[ExtensionDCP] = map[string]any{"version": "1.0", "hello": true, "idempotency": true, "pipeline": true, "receipts": true, "listen": true}
+		x[ExtensionDCP] = map[string]any{"version": "1.0", "hello": true, "idempotency": true, "pipeline": true, "receipts": true, "listen": true, "tickets": s.tickets != nil}
 	}
 	return x
 }
@@ -503,7 +545,7 @@ func (s *Server) sessionOpen(ctx context.Context, req Request) *Response {
 	if !found {
 		return rpcErr(req.ID, CodeRefused, "unknown kid")
 	}
-	if s.Agents == nil || s.Sessions == nil {
+	if s.Agents == nil || (s.Sessions == nil && s.tickets == nil) {
 		return rpcErr(req.ID, CodeRefused, "sessions are off")
 	}
 	a, err := s.Agents.Agent(ctx, open.Agent)
@@ -519,7 +561,7 @@ func (s *Server) sessionOpen(ctx context.Context, req Request) *Response {
 		s.log().Warn("open action: session refused", "agent", open.Agent, "err", err)
 		return rpcErr(req.ID, CodeRefused, "session refused")
 	}
-	if err := s.Sessions.Put(ctx, sess.Store(), open.Agent); err != nil {
+	if err := s.keepSession(ctx, sess, open.Agent); err != nil {
 		return rpcErr(req.ID, CodeInternal, "session store")
 	}
 	return ok(req.ID, ans)
@@ -567,11 +609,21 @@ func (s *Server) call(ctx context.Context, req Request, sealed bool, agent strin
 				return ok(req.ID, Answer(Needs(ReasonSignin, "The sign-in is not valid any more; sign in again.", nil)))
 			}
 		} else if ref := refOf(id); ref != "" {
-			held, has := s.ids.get(agent, ref, s.now())
-			if !has {
-				return rpcErr(req.ID, CodeIdentityUnknown, "identity reference unknown; send the identity")
+			if strings.HasPrefix(ref, "r1.") && s.tickets != nil {
+				// §4.7.1: a sealed reference, the identity this business verified, opened with its own day key
+				raw, err := s.tickets.OpenRef(ref, agent, s.now())
+				var cl Claims
+				if err != nil || json.Unmarshal(raw, &cl) != nil || cl.Exp <= s.now().Unix() {
+					return rpcErr(req.ID, CodeIdentityUnknown, "identity reference unknown; send the identity")
+				}
+				c.Identity = &cl
+			} else {
+				held, has := s.ids.get(agent, ref, s.now())
+				if !has {
+					return rpcErr(req.ID, CodeIdentityUnknown, "identity reference unknown; send the identity")
+				}
+				c.Identity = held
 			}
-			c.Identity = held
 		} else {
 			ref := IdentityRef(id)
 			if held, has := s.ids.get(agent, ref, s.now()); has {
@@ -580,9 +632,20 @@ func (s *Server) call(ctx context.Context, req Request, sealed bool, agent strin
 				if c.Identity, err = VerifyClaims(id, a.Sign, s.Host, s.now()); err != nil {
 					return ok(req.ID, Answer(Needs(ReasonSignin, "The sign-in is not valid any more; sign in again.", nil)))
 				}
-				s.ids.put(agent, ref, c.Identity, s.now())
+				if s.tickets == nil {
+					s.ids.put(agent, ref, c.Identity, s.now())
+				}
 			}
 			identityRefOut = ref
+			if s.tickets != nil {
+				// nothing kept: the reference is the identity itself, sealed for this agent until it expires
+				cl := *c.Identity
+				cl.Sig = "" // verified once here; the 4.4 kB signature need not travel again
+				body, _ := json.Marshal(cl)
+				if sealed, err := s.tickets.SealRef(agent, body, c.Identity.Exp, s.now()); err == nil {
+					identityRefOut = sealed
+				}
+			}
 		}
 	}
 	if t.Meta.Signin == "yes" && c.Identity == nil {
@@ -670,4 +733,100 @@ func (s *Server) resources(ctx context.Context, req Request, agent string) *Resp
 	}
 	res.ResultType = ResultComplete
 	return ok(req.ID, res)
+}
+
+type ticketKey struct{}
+
+// keepSession hands the session to its agent as a ticket when the agent asked for one (§4.8), else keeps it here.
+func (s *Server) keepSession(ctx context.Context, sess *oacrypto.Session, agent string) error {
+	if out, _ := ctx.Value(ticketKey{}).(*string); out != nil && s.tickets != nil {
+		tk, err := s.tickets.SealTicket(sess.Store(), agent, s.now())
+		if err == nil {
+			*out = tk
+			if s.KeepSessions && s.Sessions != nil {
+				return s.Sessions.Put(ctx, sess.Store(), agent)
+			}
+			return nil
+		}
+	}
+	if s.Sessions == nil {
+		return errors.New("open action: no session store and no ticket")
+	}
+	return s.Sessions.Put(ctx, sess.Store(), agent)
+}
+
+// readOnly says whether a sealed request only reads (§4.5): discovery's own methods, a tool marked read, a pipeline of
+// tools marked read. Anything else, or anything unreadable, counts as a write.
+func (s *Server) readOnly(plain []byte) bool {
+	var req struct {
+		Method string `json:"method"`
+		Params struct {
+			Name  string `json:"name"`
+			Steps []struct {
+				Name string `json:"name"`
+			} `json:"steps"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(plain, &req) != nil {
+		return false
+	}
+	read := func(name string) bool { t := s.byName[name]; return t != nil && t.Meta.Read }
+	switch req.Method {
+	case "tools/list", "resources/list", "resources/read", "ping":
+		return true
+	case "tools/call":
+		return read(req.Params.Name)
+	case "dcp/pipeline":
+		if len(req.Params.Steps) == 0 {
+			return false
+		}
+		for _, st := range req.Params.Steps {
+			if !read(st.Name) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// openedTickets keeps the sessions of tickets this instance opened lately, so a busy agent's every request does not
+// open its ticket again. A cache only: bounded, dropped at random when full, never consulted for a ticket it does not
+// hold exactly, and a session past its expiry is not served from it.
+type openedTickets struct {
+	mu sync.Mutex
+	m  map[string]openedTicket
+}
+
+type openedTicket struct {
+	sess  *oacrypto.Session
+	agent string
+}
+
+const openedTicketsMax = 8192
+
+func (o *openedTickets) get(tk string, now time.Time) (openedTicket, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	c, ok := o.m[tk]
+	if ok && !now.Before(c.sess.Expires) {
+		delete(o.m, tk)
+		return openedTicket{}, false
+	}
+	return c, ok
+}
+
+func (o *openedTickets) put(tk string, sess *oacrypto.Session, agent string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.m == nil {
+		o.m = map[string]openedTicket{}
+	}
+	if len(o.m) >= openedTicketsMax {
+		for k := range o.m { // Go's map order is random: this drops an arbitrary one
+			delete(o.m, k)
+			break
+		}
+	}
+	o.m[tk] = openedTicket{sess, agent}
 }

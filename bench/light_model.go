@@ -50,12 +50,26 @@ type lightDay struct {
 // count only what stays (idempotency answers and sessions), and lightGuardRows adds the window.
 var lightGuardTable bool
 
+// lightStateless: plugin 3.9.0 and an agent that carries tickets (§4.8): no session or identity rows, and reads remember
+// no nonce (§4.5); what stays is a write's nonce in the narrow table for its window and a keyed write's answer.
+var lightStateless bool
+
 func lightRowsOf(op string) float64 {
+	if lightStateless {
+		if op == "dcp.journey" {
+			return 2
+		}
+		if strings.HasPrefix(op, "dcp.") {
+			return 0
+		}
+	}
 	if lightGuardTable {
 		switch op {
 		case "dcp.search", "dcp.get", "dcp.status":
 			return 0
-		case "dcp.journey", "dcp.first":
+		case "dcp.journey":
+			return 8 // up to 3.8.0 each of the pipeline's 4 steps kept its own answer (counted on the host, 2026-12-12)
+		case "dcp.first":
 			return 2
 		}
 	}
@@ -63,7 +77,7 @@ func lightRowsOf(op string) float64 {
 }
 
 var lightRows = map[string]float64{
-	"dcp.first": 4, "dcp.search": 2, "dcp.get": 2, "dcp.status": 2, "dcp.journey": 4,
+	"dcp.first": 4, "dcp.search": 2, "dcp.get": 2, "dcp.status": 2, "dcp.journey": 10, // a journey: its nonce, and 4 steps' kept answers
 	"ucp.journey": 4, "ucp.signed.journey": 4, "acp.journey": 2, "acp.signed.journey": 2,
 }
 
@@ -86,7 +100,10 @@ func (p lightProto) day(u func(string) lightUnit, ops float64) lightDay {
 	if p.Doc != "" {
 		add(p.Doc, lightAgents*23)
 	}
-	if lightGuardTable && p.Name == "DCP" {
+	if lightStateless && p.Name == "DCP" {
+		// the guard table at its fullest: the busiest hour's writes (2% of the work) in one 11-minute window
+		d.Rows += ops * lightMix["journey"] * lightPeak / 24 * 11 / 60
+	} else if lightGuardTable && p.Name == "DCP" {
 		// the guard table at its fullest: the busiest hour's sealed requests in one 11-minute window
 		d.Rows += ops * lightPeak / 24 * 11 / 60
 	}

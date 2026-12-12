@@ -18,7 +18,9 @@ import {
   type PQ,
   type ReplayGuard,
   Session,
+  REPLAY_WINDOW_S,
   type StoredSession,
+  Tickets,
   unb64,
 } from "./crypto.ts";
 
@@ -39,7 +41,7 @@ export const SEALED_TYPE = "application/oa-sealed";
 export const MAX_BODY = 1 << 20;
 const MAX_IDENTITY_S = 300;
 
-export const Code = { parse: -32700, invalidRequest: -32600, noMethod: -32601, invalidParams: -32602, internal: -32603, sessionNeeded: -32010, sessionUnknown: -32011, refused: -32012, headerMismatch: -32020, unsupportedVersion: -32022, idempotencyConflict: -32014, earlyRefused: -32015 } as const;
+export const Code = { parse: -32700, invalidRequest: -32600, noMethod: -32601, invalidParams: -32602, internal: -32603, sessionNeeded: -32010, sessionUnknown: -32011, refused: -32012, headerMismatch: -32020, unsupportedVersion: -32022, identityUnknown: -32013, idempotencyConflict: -32014, earlyRefused: -32015 } as const;
 
 // MCP's own _meta keys (2026-07-28, basic/versioning): every request of MCP's methods carries the first two
 export const META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
@@ -314,6 +316,9 @@ export interface ServerOptions {
   agents: (url: string) => Promise<AgentInfo | null> | AgentInfo | null;
   sessions: Sessions;
   replay: ReplayGuard;
+  /** Keep each session here even when its agent carries it as a ticket (§4.8), for a business that seals notices down
+   *  its agents' own sessions; by default a ticketed session is kept nowhere. */
+  keepSessions?: boolean;
   tools: Tool[];
   knowledge?: Knowledge;
   feed?: Feed;
@@ -324,6 +329,7 @@ export interface ServerOptions {
   legacy?: "draft";
 }
 
+type TicketBox = { want: boolean; out: string };
 type RPC = { jsonrpc: "2.0"; id?: unknown; result?: unknown; error?: { code: number; message: string; data?: unknown } };
 const rpcErr = (id: unknown, code: number, message: string, data?: unknown): RPC => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message, ...(data === undefined ? {} : { data }) } });
 const BAD_REQUEST = new Set<number>([Code.parse, Code.invalidRequest, Code.invalidParams, Code.headerMismatch, Code.unsupportedVersion]);
@@ -352,8 +358,10 @@ export class OpenActionServer {
   private readonly tools = new Map<string, Tool>();
   private readonly pq: PQ;
 
+  private readonly tickets: Tickets | null;
   constructor(private readonly o: ServerOptions) {
     this.pq = o.pq ?? "preferred";
+    this.tickets = o.legacy === "draft" ? null : new Tickets(o.identity.seed());
     for (const t of o.tools) this.tools.set(t.name, t);
     const kem = Object.keys(o.kems)
       .sort()
@@ -405,11 +413,22 @@ export class OpenActionServer {
       } catch {
         /* the handler answers the parse error */
       }
-      const out = await this.handle(text, null, "", req.headers.get("mcp-protocol-version") ?? "", path);
-      return json(out, out.error && BAD_REQUEST.has(out.error.code) ? 400 : 200);
+      const want = req.headers.get("oa-tickets") === "1" && this.tickets !== null; // §4.8: this agent carries its session
+      const box = { want, out: "" };
+      const out = await this.handle(text, null, "", req.headers.get("mcp-protocol-version") ?? "", path, box);
+      const r = json(out, out.error && BAD_REQUEST.has(out.error.code) ? 400 : 200);
+      if (box.out) r.headers.set("oa-ticket", box.out);
+      return r;
     }
     const sid = req.headers.get("oa-session") ?? "";
-    const got = await this.o.sessions.get(sid);
+    let got: { st: StoredSession; agent: string } | null = null;
+    // §4.8: the session the agent carries, opened with today's or yesterday's key; else the one kept here
+    const tk = req.headers.get("oa-ticket");
+    if (tk && this.tickets) {
+      const t = this.tickets.openTicket(tk);
+      if (t && t.st.id === sid) got = t;
+    }
+    if (!got) got = await this.o.sessions.get(sid);
     let sess: Session;
     try {
       if (!got) throw new Error("unknown");
@@ -419,7 +438,11 @@ export class OpenActionServer {
     }
     let plain: string;
     try {
-      plain = await sess.open("POST", path, { session: sid, nonce: req.headers.get("oa-nonce") ?? "", time: Number(req.headers.get("oa-time")), body: buf }, this.o.replay);
+      const nonce = req.headers.get("oa-nonce") ?? "";
+      plain = await sess.open("POST", path, { session: sid, nonce, time: Number(req.headers.get("oa-time")), body: buf }, null);
+      // §4.5: a message that changes anything is refused the second time its nonce is seen; one that only reads is
+      // answered again (its answer is sealed to the agent; a replay changes nothing), so a store's reads keep no memory
+      if (!this.readOnly(plain) && (await this.o.replay.seen(sid, nonce, REPLAY_WINDOW_S))) throw new OAError("replay", "message seen before");
     } catch (e) {
       this.log("warn", "open action: sealed message refused", { err: String(e) });
       return json(rpcErr(null, Code.sessionUnknown, "message refused"));
@@ -429,7 +452,7 @@ export class OpenActionServer {
     return new Response(m.body, { headers: { "content-type": SEALED_TYPE, "oa-session": m.session, "oa-nonce": m.nonce, "oa-time": String(m.time), "cache-control": "no-store" } });
   }
 
-  private async handle(text: string, sess: Session | null, agent: string, header: string, path = ""): Promise<RPC> {
+  private async handle(text: string, sess: Session | null, agent: string, header: string, path = "", box?: TicketBox): Promise<RPC> {
     let req: { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> };
     try {
       req = JSON.parse(text);
@@ -466,10 +489,10 @@ export class OpenActionServer {
             cacheScope: "public",
           });
         case "oa/session.open":
-          return await this.sessionOpen(req.id, p as unknown as OpenRequest);
+          return await this.sessionOpen(req.id, p as unknown as OpenRequest, box);
         case "dcp/hello":
           if (!this.full) return rpcErr(req.id, Code.noMethod, "method not found");
-          return await this.hello(req.id, p, path);
+          return await this.hello(req.id, p, path, box);
         case "dcp/pipeline":
         case "dcp/listen":
           if (!this.full) return rpcErr(req.id, Code.noMethod, "method not found");
@@ -509,7 +532,41 @@ export class OpenActionServer {
     }
   }
 
-  private async sessionOpen(id: unknown, open: OpenRequest): Promise<RPC> {
+  /** §4.8: the session to its agent as a ticket when it asked for one; kept here too with keepSessions, or when it did not. */
+  private async keepSession(session: Session, agent: string, box?: TicketBox): Promise<void> {
+    if (box?.want && this.tickets) {
+      box.out = this.tickets.sealTicket(session.store(), agent);
+      if (!this.o.keepSessions) return;
+    }
+    await this.o.sessions.put(session.store(), agent);
+  }
+
+  /** §4.5: whether a sealed request only reads (a tool marked read, a pipeline of them, tools/list, resources, ping). */
+  private readOnly(plain: string): boolean {
+    let r: { method?: string; params?: { name?: string; steps?: { name?: string }[] } };
+    try {
+      r = JSON.parse(plain);
+    } catch {
+      return false;
+    }
+    const read = (n?: string) => !!(n && this.tools.get(n)?.meta.read);
+    switch (r?.method) {
+      case "tools/list":
+      case "resources/list":
+      case "resources/read":
+      case "ping":
+        return true;
+      case "tools/call":
+        return read(r.params?.name);
+      case "dcp/pipeline": {
+        const steps = r.params?.steps;
+        return Array.isArray(steps) && steps.length > 0 && steps.every((x) => read(x?.name));
+      }
+    }
+    return false;
+  }
+
+  private async sessionOpen(id: unknown, open: OpenRequest, box?: TicketBox): Promise<RPC> {
     const kem = this.o.kems[open.kid];
     if (!kem) return rpcErr(id, Code.refused, "unknown kid");
     const a = await this.o.agents(String(open.agent ?? ""));
@@ -517,7 +574,7 @@ export class OpenActionServer {
     try {
       const must = needHybrid(this.pq, this.o.identity.hybrid && kem.hybrid, a.pq, a.hybrid);
       const { session, answer } = acceptSession(this.o.identity, kem, open, a.sign, must);
-      await this.o.sessions.put(session.store(), open.agent);
+      await this.keepSession(session, open.agent, box);
       return ok(id, answer);
     } catch (e) {
       this.log("warn", "open action: session refused", { agent: open.agent, err: String(e) });
@@ -526,6 +583,7 @@ export class OpenActionServer {
   }
 
   private async call(id: unknown, p: Record<string, unknown>, sealed: boolean, agent: string): Promise<RPC> {
+    let refOut = "";
     const t = this.tools.get(String(p.name ?? ""));
     if (!t) return rpcErr(id, Code.invalidParams, "unknown tool");
     if (!sealed && !t.meta.public) return rpcErr(id, Code.sessionNeeded, "this tool needs a sealed session");
@@ -544,10 +602,24 @@ export class OpenActionServer {
       if (!sealed) return rpcErr(id, Code.sessionNeeded, "an identity travels only sealed");
       const a = await this.o.agents(agent);
       if (!a) return rpcErr(id, Code.refused, "unknown agent");
-      try {
-        call.identity = verifyClaims(meta[META_IDENTITY] as Claims, a.sign, this.o.host);
-      } catch {
-        return ok(id, answer(needs("signin", "The sign-in is not valid any more; sign in again.")));
+      const idv = meta[META_IDENTITY] as Record<string, unknown>;
+      const ref = this.full && this.tickets && idv && typeof idv.ref === "string" && Object.keys(idv).length === 1 ? (idv.ref as string) : "";
+      if (ref) {
+        // §4.7.1 with §4.8: the identity this business verified, sealed for this agent; nothing kept here
+        const cj = ref.startsWith("r1.") ? this.tickets!.openRef(ref, agent) : null;
+        const held = cj ? (JSON.parse(cj) as Claims) : null;
+        if (!held || held.exp <= Math.floor(Date.now() / 1000)) return rpcErr(id, Code.identityUnknown, "identity reference unknown; send the identity");
+        call.identity = held;
+      } else {
+        try {
+          call.identity = verifyClaims(idv as unknown as Claims, a.sign, this.o.host);
+        } catch {
+          return ok(id, answer(needs("signin", "The sign-in is not valid any more; sign in again.")));
+        }
+        if (this.full && this.tickets) {
+          const { sig: _sig, ...cl } = call.identity;
+          refOut = this.tickets.sealRef(agent, JSON.stringify(cl), cl.exp);
+        }
       }
     }
     if (t.meta.signin === "yes" && !call.identity) return ok(id, answer(needs("signin", "Sign in first.")));
@@ -578,6 +650,7 @@ export class OpenActionServer {
       const sig = this.o.identity.sign("receipt", receiptBytes(agent, this.o.host, t.name, call.args, res.structuredContent, time));
       res = { ...res, _meta: { ...(res._meta ?? {}), [META_RECEIPT]: { time, sig } } };
     }
+    if (refOut) res = { ...res, _meta: { ...(res._meta ?? {}), [META_IDENTITY]: { ref: refOut } } };
     if (res._meta === undefined) delete res._meta;
     // only a DCP client reads a sealed answer, and it reads structuredContent: the text copy MCP asks for plain clients
     // is left out, about half of every read's bytes (spec §4.5; DCP lightness, 2026-12-12)
@@ -600,7 +673,7 @@ export class OpenActionServer {
   private results = new KeptResults();
 
   /** dcp/hello (§13.1): one round trip to a session, the first call inside it. */
-  private async hello(id: unknown, p: Record<string, unknown>, path: string): Promise<RPC> {
+  private async hello(id: unknown, p: Record<string, unknown>, path: string, box?: TicketBox): Promise<RPC> {
     const h = p.hello as HelloRequest | undefined;
     if (!h || typeof h !== "object") return rpcErr(id, Code.invalidParams, "bad dcp/hello");
     const kem = this.o.kems[String(h.kid ?? "")];
@@ -618,7 +691,7 @@ export class OpenActionServer {
     // a hello is taken once: a resent one (with its early request) is refused inside the clock window, and the clock after
     if (await this.o.replay.seen("hello\0" + h.agent, h.nonce, 2 * MAX_SKEW_S + 60)) return rpcErr(id, Code.refused, "hello already used");
     const { session, early, answer: ans } = accepted;
-    await this.o.sessions.put(session.store(), h.agent);
+    await this.keepSession(session, h.agent, box);
     const out: { answer: typeof ans; early?: { nonce: string; time: number; body: string } } = { answer: ans };
     const e = p.early as { nonce?: string; time?: number; body?: string } | undefined;
     if (e && typeof e === "object") {

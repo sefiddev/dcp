@@ -149,7 +149,7 @@ Inside a session, an MCP message is sent as:
   - `Content-Type: application/oa-sealed`
 - **Body:** `AES-256-GCM(k, nonce, plaintext = the JSON-RPC message, aad = "oa1" ‖ sid ‖ time ‖ method ‖ path)`.
 - **Answers** are sealed the same way with the other direction's key.
-- **Replay:** a `(sid, nonce)` pair is accepted once within 600 s, and a time more than 300 s off is refused.
+- **Replay:** a time more than 300 s off is refused. A message whose inner call changes anything has its `(sid, nonce)` pair accepted once within 600 s. A message whose inner call only reads (a tool marked `read`, a `dcp/pipeline` of such tools, `tools/list`, `resources/list`, `resources/read`, `ping`) MAY be answered without remembering its nonce: a replay of it changes nothing, and its answer is sealed to a key only the agent holds. This is the rule TLS 1.3 gives replayable early data (RFC 8446 §8; RFC 8470: safe requests only), and it lets a business answer its reads, most of its traffic, with nothing written. A tool that has an effect MUST NOT be marked `read`. A business with several instances shares its record of writes' nonces (or sends writes to one instance); reads need neither.
 
 Sealing gives post-quantum confidentiality and integrity end to end, whatever TLS in between does.
 
@@ -174,12 +174,24 @@ When an agent acts for a signed-in person, it adds to the request's `_meta`:
 
 A signed identity carries a hybrid signature of about 4.4 kB, and in the Open Action draft it travelled, and was verified, on every private call. Measured on 2026-12-10 (bench/, RTT 0): a call with an identity cost 6.0 kB and 1.0 ms of the business's CPU, a call without one 1.1 kB and 0.2 ms. DCP sends it once.
 
-- **The business answers a call that carried a full identity** with `_meta["io.github.sefiddev/open-action-identity"] = {"ref": "<reference>"}` on the result. The reference is the first 16 bytes of the SHA-256 of the identity's exact bytes, base64url without padding. A business built on the draft sends nothing, and nothing changes.
+- **The business answers a call that carried a full identity** with `_meta["io.github.sefiddev/open-action-identity"] = {"ref": "<reference>"}` on the result. The reference is opaque to the agent: either the first 16 bytes of the SHA-256 of the identity's exact bytes, base64url without padding, which the business keeps, or the identity itself sealed for this agent (§4.8), which it keeps nowhere. A business built on the draft sends nothing, and nothing changes.
 - **The agent MAY then send** `"io.github.sefiddev/open-action-identity": {"ref": "<reference>"}` in place of the full identity, to that business, until the identity expires. It MUST NOT send a reference a business did not give it.
 - **The business MUST bind a reference to the agent that presented the identity:** only that agent's sealed sessions may use it. A reference MUST NOT outlive its identity's `exp`, and travels only sealed, like the identity.
 - **A business that does not hold the reference** (a restart, another instance, an eviction) answers JSON-RPC error `-32013` (identity reference unknown). The agent sends the full identity once more and goes on; it never treats this as a sign-out.
 - **Nothing about trust changes:** the agent that could send the reference is the agent that signed the identity; a reference proves nothing the identity did not.
 - A business MAY also keep a verified identity by its bytes and skip the second verification when the same bytes arrive again.
+
+### 4.8 Session tickets: a business that keeps nothing per agent (optional)
+
+A business that serves many agents from many instances should not need a shared session store, nor a lookup and a write per request. With tickets it keeps no state per agent at all; TLS 1.3 resumption does the same (RFC 8446 §4.6.1).
+
+- **The agent asks** by sending `OA-Tickets: 1` on its handshake request (`oa/session.open` or `dcp/hello`). A header, not a signed field: a business that does not know it ignores it and keeps the session as before.
+- **The business answers** with an `OA-Ticket` header on the handshake's response: the session's id, its two keys, its agent and its expiry, sealed with AES-256-GCM under a key it derives for each UTC day from its own identity seed (`HKDF-SHA256(seed, salt "dcp1 ticket", info "day:<n>")`). It then keeps nothing for this session. The ticket's form is the business's own; the SDKs use `t1.<day>.<base64url(nonce ‖ ciphertext ‖ tag)>`, with `"dcp1 t1\n<day>"` as associated data.
+- **The agent sends** `OA-Ticket` with every sealed request of that session. Any instance that holds the business's identity opens it (today's key or yesterday's; a session lives at most a day), checks that its session id is the request's `OA-Session` and that it has not expired, and has the session. Opening a ticket costs about a microsecond; a shared store costs a network round trip.
+- **A ticket that does not open** (another business's, changed, for another session, expired, older than yesterday's key) is `-32011`; the agent opens a new session, as it does when a business forgot one.
+- **A business that seals notices to its agents down their own sessions** (§3.1) keeps the session too.
+- **Identity by reference (§4.7.1) needs no store either:** the reference a business gives can be the verified identity itself (its claims without the signature), sealed the same way under the same day key and bound to the presenting agent (`r1.<day>.…`); the business opens it instead of looking it up, and it opens only for that agent and only until the identity's `exp`.
+- **What stays:** the record of writes' nonces (§4.5), a hello's own nonce, and idempotent answers (§13.2): a few percent of a store's requests.
 
 ## 5. Tools: the DCP meta
 

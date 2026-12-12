@@ -103,6 +103,21 @@ func fastPathTS(t *testing.T, ctx context.Context, c *Client, site *Site, me *Cl
 	if site.Doc.DCP != "1" {
 		t.Fatalf("the TS business does not say dcp 1: %q", site.Doc.DCP)
 	}
+	// §4.8 and §4.7.1: the TypeScript business gives a ticket and seals the identity's reference
+	fresh := &Claims{Phone: "+989120000078", Via: "business"}
+	r1, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: fresh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: fresh}); err != nil {
+		t.Fatalf("a call by sealed reference: %v", err)
+	}
+	c.mu.Lock()
+	tk := c.tickets[site.URL]
+	c.mu.Unlock()
+	if !strings.HasPrefix(tk, "t1.") || !strings.HasPrefix(refOf(r1.Meta[MetaIdentity]), "r1.") {
+		t.Fatalf("no ticket or sealed reference from TypeScript: %q %q", tk, refOf(r1.Meta[MetaIdentity]))
+	}
 	k := NewKey()
 	a1, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: me, IdempotencyKey: k})
 	a2, err2 := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: me, IdempotencyKey: k})
@@ -247,6 +262,14 @@ func fastPathPHP(t *testing.T, ctx context.Context, c *Client, site *Site, me *C
 	if len(r2.Content) != 0 {
 		t.Fatalf("a sealed answer carried a text copy: %+v", r2.Content)
 	}
+	// §4.8: the PHP business gave a ticket and keeps no session; every request here is a fresh PHP process, so each
+	// sealed call above was opened from the ticket alone; its identity reference is sealed too
+	c.mu.Lock()
+	tk := c.tickets[site.URL]
+	c.mu.Unlock()
+	if !strings.HasPrefix(tk, "t1.") || !strings.HasPrefix(refOf(r1.Meta[MetaIdentity]), "r1.") {
+		t.Fatalf("no ticket or sealed reference from PHP: %q %q", tk, refOf(r1.Meta[MetaIdentity]))
+	}
 	k := NewKey()
 	a1, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: me, IdempotencyKey: k})
 	a2, err2 := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: me, IdempotencyKey: k})
@@ -256,12 +279,20 @@ func fastPathPHP(t *testing.T, ctx context.Context, c *Client, site *Site, me *C
 	if _, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 2}, CallOptions{Identity: me, IdempotencyKey: k}); err == nil || !strings.Contains(err.Error(), "-32014") {
 		t.Fatalf("a reused key with other arguments: %v", err)
 	}
-	steps, err := c.Pipeline(ctx, site, []Step{
+	pk := NewKey()
+	chain := []Step{
 		{ID: "cart", Name: "cart.add", Arguments: json.RawMessage(`{"quantity":1}`)},
 		{ID: "order", Name: "checkout.start", Arguments: mustRaw(map[string]any{"addressId": From("cart", "/rev")})},
-	}, CallOptions{Identity: me, IdempotencyKey: NewKey()})
+	}
+	steps, err := c.Pipeline(ctx, site, chain, CallOptions{Identity: me, IdempotencyKey: pk})
 	if err != nil || len(steps) != 2 || steps[1].Result == nil || !strings.Contains(string(steps[1].Result.StructuredContent.Data), `"o-1"`) {
 		t.Fatalf("pipeline: %+v %v", steps, err)
+	}
+	// the same keyed pipeline sent again (a lost answer): every step's first answer, nothing run twice (2026-12-12:
+	// the PHP business keeps a chain's answers in one place)
+	again, err := c.Pipeline(ctx, site, chain, CallOptions{Identity: me, IdempotencyKey: pk})
+	if err != nil || len(again) != 2 || string(again[0].Result.StructuredContent.Data) != string(steps[0].Result.StructuredContent.Data) || string(again[1].Result.StructuredContent.Data) != string(steps[1].Result.StructuredContent.Data) {
+		t.Fatalf("a retried pipeline must give its first answers: %+v %v", again, err)
 	}
 	args := map[string]string{"addressId": "a1"}
 	r, err := c.Call(ctx, site, "checkout.start", args, CallOptions{Identity: me})

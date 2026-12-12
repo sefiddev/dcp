@@ -61,6 +61,7 @@ type Client struct {
 	sites    map[string]*Site
 	nextID   atomic.Int64
 	sessions map[string]*oacrypto.Session
+	tickets  map[string]string // each site's session ticket, when it gave one (§4.8)
 	claims   map[string]signedClaims
 }
 
@@ -354,9 +355,21 @@ func (c *Client) plain(ctx context.Context, s *Site, method string, params, out 
 	if pm, ok := params.(CallParams); ok && method == "tools/call" {
 		h.Set("Mcp-Name", headerValue(pm.Name))
 	}
-	_, resp, err := c.post(ctx, s, body, h)
+	handshake := method == "oa/session.open" || method == "dcp/hello"
+	if handshake {
+		h.Set("OA-Tickets", "1") // §4.8: this client carries its session, so the business keeps none
+	}
+	hr, resp, err := c.post(ctx, s, body, h)
 	if err != nil {
 		return err
+	}
+	if handshake {
+		c.mu.Lock()
+		if c.tickets == nil {
+			c.tickets = map[string]string{}
+		}
+		c.tickets[s.URL] = hr.Header.Get("OA-Ticket") // empty: the business keeps the session itself
+		c.mu.Unlock()
 	}
 	return decode(resp, out)
 }
@@ -390,6 +403,11 @@ func (c *Client) sealedOpt(ctx context.Context, s *Site, method string, params, 
 			return err
 		}
 		h := http.Header{"Content-Type": {SealedType}, "Oa-Session": {m.Session}, "Oa-Nonce": {m.Nonce}, "Oa-Time": {strconv.FormatInt(m.Time, 10)}}
+		c.mu.Lock()
+		if tk := c.tickets[s.URL]; tk != "" {
+			h.Set("OA-Ticket", tk)
+		}
+		c.mu.Unlock()
 		resp, rb, err := c.post(ctx, s, m.Body, h)
 		if err != nil {
 			return err

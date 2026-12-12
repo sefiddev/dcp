@@ -356,6 +356,7 @@ func TestResultCache(t *testing.T) {
 // A sealed notice from the business reaches the agent under their session, small, and only once.
 func TestSealedNotice(t *testing.T) {
 	w := newWorld(t, true, true, "preferred")
+	w.srv.KeepSessions = true // this business seals notices down its agents' own sessions (§3.1, §4.8)
 	ctx := context.Background()
 	if _, err := w.client.Call(ctx, w.site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Guest: "g"}); err != nil {
 		t.Fatal(err)

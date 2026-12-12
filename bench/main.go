@@ -64,6 +64,12 @@ func main() {
 	case "light-report":
 		lightAgain(os.Args[2:])
 		return
+	case "serve-one":
+		serveOne(os.Args[2:])
+		return
+	case "capacity":
+		capacity(os.Args[2:])
+		return
 	case "caps":
 		caps(os.Args[2:])
 	default:
