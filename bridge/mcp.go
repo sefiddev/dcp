@@ -25,6 +25,7 @@ type mcpCheckoutIn struct {
 	// the shipping address
 	Address  string `json:"address,omitempty" jsonschema:"street and number"`
 	City     string `json:"city,omitempty"`
+	Region   string `json:"region,omitempty" jsonschema:"province or state"`
 	Postcode string `json:"postcode,omitempty"`
 	Country  string `json:"country,omitempty"`
 }
@@ -35,7 +36,7 @@ func (in mcpCheckoutIn) input() Input {
 		out.Buyer = &Buyer{Email: in.Email, Phone: in.Phone, Name: in.Name}
 	}
 	if in.Address != "" {
-		out.Address = &Address{Line: in.Address, City: in.City, Postcode: in.Postcode, Country: in.Country}
+		out.Address = &Address{Line: in.Address, City: in.City, Region: in.Region, Postcode: in.Postcode, Country: in.Country}
 	}
 	return out
 }

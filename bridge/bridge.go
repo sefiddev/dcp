@@ -41,15 +41,16 @@ type Bridge struct {
 	OnCall func(ctx context.Context, tool string, took time.Duration, err error)
 	Now    func() time.Time
 
-	once    sync.Once
-	mem     *MemorySessions
-	mu      sync.Mutex
-	items   bool // the store's cart.add takes «items»
-	itemsAt time.Time
-	sent    map[string][]time.Time // codes by contact, the last hour
-	cur     string                 // the store's currency, when its prices carry none
-	curAt   time.Time
-	a2a2    *a2aState // A2A contexts and the messages seen
+	once     sync.Once
+	mem      *MemorySessions
+	mu       sync.Mutex
+	toolList []oa.ToolDef // the store's tools/list
+	toolsAt  time.Time
+	forms    map[string]cachedForm  // the store's address form by country
+	sent     map[string][]time.Time // codes by contact, the last hour
+	cur      string                 // the store's currency, when its prices carry none
+	curAt    time.Time
+	a2a2     *a2aState // A2A contexts and the messages seen
 }
 
 // Checkout is one checkout session, the same for UCP, ACP and MCP.
@@ -64,6 +65,7 @@ type Checkout struct {
 	Order    string     `json:"order,omitempty"`
 	Pay      string     `json:"pay,omitempty"`
 	Who      *oa.Claims `json:"who,omitempty"`     // the buyer after the store's own sign-in
+	Merged   bool       `json:"merged,omitempty"`  // the guest cart moved into the buyer's account
 	Codes    int        `json:"codes"`             // sign-in codes asked for this checkout (at most MaxCodes)
 	Contact  string     `json:"contact,omitempty"` // the email or phone the last code went to
 	Form     string     `json:"form"`              // the continue page's form token
@@ -89,12 +91,16 @@ type Buyer struct {
 	Name  string `json:"name,omitempty"`
 }
 
-// Address is where it goes.
+// Address is where it goes. Region and City are the store's own names when it publishes its places (Form).
 type Address struct {
-	Line     string `json:"line,omitempty"`
-	City     string `json:"city,omitempty"`
-	Postcode string `json:"postcode,omitempty"`
-	Country  string `json:"country,omitempty"`
+	Line      string            `json:"line,omitempty"`
+	City      string            `json:"city,omitempty"`
+	Region    string            `json:"region,omitempty"` // province, state, county
+	Postcode  string            `json:"postcode,omitempty"`
+	Country   string            `json:"country,omitempty"`
+	Recipient string            `json:"recipient,omitempty"` // "" takes the buyer's name
+	Phone     string            `json:"phone,omitempty"`     // the recipient's; "" takes the buyer's
+	Extra     map[string]string `json:"extra,omitempty"`     // the store's own form keys
 }
 
 // Want is one line an outside agent asks for.
@@ -150,10 +156,16 @@ var (
 	ErrInvalid     = errors.New("invalid")
 	ErrUnavailable = errors.New("the store did not answer")
 	ErrWrongCode   = errors.New("the store did not accept the code")
+	ErrCodeGone    = errors.New("the code expired or was tried too many times")
+	ErrNotAllowed  = errors.New("the store does not let this account buy this way")
+	ErrCodeWait    = errors.New("the store sent a code a moment ago")
+	ErrCodeLimit   = errors.New("the store's daily limit of codes for this phone")
 )
 
-// StoreError is the store's own «no» (out of stock, a limit), with its words.
-type StoreError struct{ Code, Text string }
+// StoreError is the store's own «no» (out of stock, a limit), with its words: Code is DCP's reason code (§6.2),
+// Store the store's own key when it gave one (Sefid's store profile's «error»: not_allowed, bad_code, …), Field the
+// argument it was about.
+type StoreError struct{ Code, Text, Store, Field string }
 
 func (e *StoreError) Error() string { return e.Code + ": " + e.Text }
 
@@ -216,7 +228,13 @@ func (b *Bridge) callStore(ctx context.Context, tool string, args any, opts oa.C
 	if e.Status != oa.StatusDone {
 		se := &StoreError{Code: e.Status}
 		if e.Reason != nil {
-			se.Code, se.Text = e.Reason.Code, e.Reason.Text
+			se.Code, se.Text, se.Field = e.Reason.Code, e.Reason.Text, e.Reason.Field
+		}
+		var d struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(e.Data, &d) == nil {
+			se.Store = d.Error
 		}
 		return e, se
 	}
@@ -360,7 +378,8 @@ func (b *Bridge) apply(ctx context.Context, c *Checkout, in Input) (*Checkout, e
 		}
 	}
 	if in.Address != nil && in.Address.Line != "" {
-		c.Address = *in.Address
+		// the store's own names for its places when they fit (the buyer's page asks again for what does not)
+		c.Address, _ = b.Form(ctx, in.Address.Country).Fit(*in.Address)
 	}
 	// ready to hand over once the buyer can be reached and the parcel has somewhere to go; the store's own sign-in
 	// and pay page come next, on the buyer's side (UCP's and ACP's «requires_escalation»)
@@ -378,7 +397,7 @@ func (b *Bridge) apply(ctx context.Context, c *Checkout, in Input) (*Checkout, e
 // the cart the store counted.
 func (b *Bridge) fill(ctx context.Context, c *Checkout, items []Want) error {
 	opts := oa.CallOptions{Guest: c.ID}
-	if c.Who != nil {
+	if c.Who != nil && c.Merged { // signed in but not yet merged: the lines are still in the guest cart
 		opts = oa.CallOptions{Identity: c.Who}
 	}
 	if _, err := b.call(ctx, "cart.clear", nil, opts); err != nil {
@@ -422,36 +441,18 @@ func (b *Bridge) fill(ctx context.Context, c *Checkout, items []Want) error {
 
 // takesItems says whether the store's cart.add declares «items» in its inputSchema (asked once an hour).
 func (b *Bridge) takesItems(ctx context.Context) bool {
-	b.mu.Lock()
-	if time.Since(b.itemsAt) < time.Hour {
-		v := b.items
-		b.mu.Unlock()
-		return v
-	}
-	b.mu.Unlock()
-	site, err := b.Client.Discover(ctx, b.Store)
-	if err != nil {
-		return false
-	}
-	list, err := b.Client.Tools(ctx, site)
-	if err != nil {
-		return false
-	}
-	v := false
-	for _, t := range list.Tools {
+	for _, t := range b.toolDefs(ctx) {
 		if t.Name != "cart.add" {
 			continue
 		}
-		var s struct {
+		var sc struct {
 			Properties map[string]json.RawMessage `json:"properties"`
 		}
-		_ = json.Unmarshal(t.InputSchema, &s)
-		_, v = s.Properties["items"]
+		_ = json.Unmarshal(t.InputSchema, &sc)
+		_, ok := sc.Properties["items"]
+		return ok
 	}
-	b.mu.Lock()
-	b.items, b.itemsAt = v, time.Now()
-	b.mu.Unlock()
-	return v
+	return false
 }
 
 func copyCart(c *Checkout, data json.RawMessage) error {
@@ -545,7 +546,7 @@ func (b *Bridge) Cancel(ctx context.Context, id string) (*Checkout, error) {
 		return nil, fmt.Errorf("%w: the order is already paid", ErrInvalid)
 	}
 	opts := oa.CallOptions{Guest: c.ID}
-	if c.Who != nil {
+	if c.Who != nil && c.Merged { // signed in but not yet merged: the lines are still in the guest cart
 		opts = oa.CallOptions{Identity: c.Who}
 	}
 	_, _ = b.call(ctx, "cart.clear", nil, opts)
@@ -573,6 +574,12 @@ func (b *Bridge) SendCode(ctx context.Context, c *Checkout, contact string) (int
 	c.Codes++
 	_ = b.sessions().Put(ctx, c)
 	e, err := b.call(ctx, "signin.start", args, oa.CallOptions{})
+	var se *StoreError
+	if errors.As(err, &se) {
+		c.Codes-- // the store sent nothing
+		_ = b.sessions().Put(ctx, c)
+		return 0, startError(se)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -648,21 +655,31 @@ func contactArgs(contact string) map[string]any {
 	return nil
 }
 
-// Finish checks the code with the store, moves the guest cart to the buyer, adds the address and starts the
-// store's checkout; it gives the store's pay link.
+// Finish checks the code with the store and then places the order (Verify, then Place); it gives the store's pay
+// link.
 func (b *Bridge) Finish(ctx context.Context, c *Checkout, code string) (string, error) {
+	if err := b.Verify(ctx, c, code); err != nil {
+		return "", err
+	}
+	return b.Place(ctx, c)
+}
+
+// Verify checks the code with the store; the buyer stays signed in on this checkout from then on, so an address
+// the store refuses afterwards is fixed without a new code. A refusal says why, in the store's own key: a wrong
+// code, a spent or expired one, or an account the store does not let buy this way.
+func (b *Bridge) Verify(ctx context.Context, c *Checkout, code string) error {
 	args := contactArgs(c.Contact)
 	if args == nil {
-		return "", fmt.Errorf("%w: ask for a code first", ErrInvalid)
+		return fmt.Errorf("%w: ask for a code first", ErrInvalid)
 	}
-	args["code"] = strings.TrimSpace(code)
+	args["code"] = latinDigits(strings.TrimSpace(code))
 	e, err := b.call(ctx, "signin.verify", args, oa.CallOptions{})
 	var se *StoreError
 	if errors.As(err, &se) {
-		return "", ErrWrongCode
+		return codeError(se)
 	}
 	if err != nil {
-		return "", err
+		return err
 	}
 	var who oa.Claims
 	_ = json.Unmarshal(e.Data, &who)
@@ -697,34 +714,100 @@ func (b *Bridge) Finish(ctx context.Context, c *Checkout, code string) (string, 
 		}
 	}
 	who.Via = "business"
-	// c.Who is set only when the pay link came: a failure after the code leaves the checkout at «type the code»
+	c.Who, c.Updated = &who, b.now()
+	return b.sessions().Put(ctx, c)
+}
+
+// codeError reads the store's «no» to a code. Sefid's store profile names it (not_allowed, expired_code,
+// too_many_tries, bad_code); a store that does not is read as a wrong code.
+func codeError(se *StoreError) error {
+	switch se.Store {
+	case "not_allowed":
+		return fmt.Errorf("%w: %s", ErrNotAllowed, se.Text)
+	case "expired_code", "too_many_tries", "code_expired":
+		return fmt.Errorf("%w: %s", ErrCodeGone, se.Text)
+	}
+	return fmt.Errorf("%w: %s", ErrWrongCode, se.Text)
+}
+
+// startError reads the store's «no» to sending a code.
+func startError(se *StoreError) error {
+	switch se.Store {
+	case "cooldown":
+		return fmt.Errorf("%w: %s", ErrCodeWait, se.Text)
+	case "daily_limit":
+		return fmt.Errorf("%w: %s", ErrCodeLimit, se.Text)
+	case "bad_phone":
+		return fmt.Errorf("%w: %s", ErrInvalid, se.Text)
+	case "not_allowed":
+		return fmt.Errorf("%w: %s", ErrNotAllowed, se.Text)
+	}
+	if se.Code == "busy" {
+		return fmt.Errorf("%w: %s", ErrUnavailable, se.Text)
+	}
+	return se
+}
+
+// Place moves the guest cart to the signed-in buyer (once), saves the address and starts the store's checkout; it
+// gives the store's pay link. The address goes in the store's own form (Form): its places by their ids or names.
+func (b *Bridge) Place(ctx context.Context, c *Checkout) (string, error) {
+	if c.Who == nil {
+		return "", fmt.Errorf("%w: sign in first", ErrInvalid)
+	}
+	if c.Pay != "" && c.Status == "complete_in_progress" {
+		return c.Pay, nil
+	}
+	who := *c.Who
 	me := oa.CallOptions{Identity: &who}
-	if _, err := b.call(ctx, "cart.merge", map[string]any{"guest": c.ID}, me); err != nil {
-		return "", err
+	if !c.Merged {
+		if _, err := b.call(ctx, "cart.merge", map[string]any{"guest": c.ID}, me); err != nil {
+			return "", err
+		}
+		c.Merged = true
+		_ = b.sessions().Put(ctx, c)
 	}
-	sefid := b.sefidStore(ctx)
-	addr := map[string]any{"city": c.Address.City, "line": c.Address.Line}
-	if c.Address.Postcode != "" {
-		addr["postcode"] = c.Address.Postcode
+	form := b.Form(ctx, c.Address.Country)
+	a, problem := form.Fit(c.Address)
+	if problem != nil {
+		return "", &AddressError{Problem: *problem}
 	}
-	if c.Buyer.Name != "" {
-		addr["recipient"] = c.Buyer.Name
+	c.Address = a
+	sent := form.sendable(a)
+	if sent["recipient"] == "" && c.Buyer.Name != "" {
+		sent["recipient"] = c.Buyer.Name
 	}
-	if c.Buyer.Phone != "" {
-		addr["phone"] = c.Buyer.Phone
+	if sent["phone"] == "" && c.Buyer.Phone != "" {
+		sent["phone"] = c.Buyer.Phone
 	}
-	var addArgs any = addr
-	if sefid {
-		// Sefid's store profile: {"fields": {"city", "address", "postcode"?, "recipient"?, "phone"?}}
-		f := map[string]any{"city": c.Address.City, "address": c.Address.Line}
-		for _, k := range []string{"postcode", "recipient", "phone"} {
-			if v, ok := addr[k]; ok {
-				f[k] = v
+	if a.Country != "" {
+		sent["country"] = a.Country
+	}
+	if a.Postcode != "" && sent["postcode"] == "" {
+		sent["postcode"] = a.Postcode
+	}
+	var addArgs any
+	if b.sefidStore(ctx) {
+		// Sefid's store profile: {"fields": {"region"?, "city", "address", "postcode"?, "recipient"?, "phone"?, "country"?}}
+		f := map[string]any{}
+		for k, v := range sent {
+			if k == "line" {
+				k = "address"
 			}
+			f[k] = v
 		}
 		addArgs = map[string]any{"fields": f}
+	} else {
+		m := map[string]any{}
+		for k, v := range sent {
+			m[k] = v
+		}
+		addArgs = m
 	}
-	e, err = b.call(ctx, "addresses.add", addArgs, me)
+	e, err := b.call(ctx, "addresses.add", addArgs, me)
+	var se *StoreError
+	if errors.As(err, &se) {
+		return "", &AddressError{Store: se}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -737,9 +820,9 @@ func (b *Bridge) Finish(ctx context.Context, c *Checkout, code string) (string, 
 	}
 	_ = json.Unmarshal(e.Data, &list)
 	addrID := ""
-	for _, a := range list.Addresses {
-		if a.Line == c.Address.Line || a.Address == c.Address.Line {
-			addrID = a.ID
+	for _, x := range list.Addresses {
+		if x.Line == a.Line || x.Address == a.Line {
+			addrID = x.ID
 		}
 	}
 	if addrID == "" && len(list.Addresses) > 0 {
@@ -749,7 +832,7 @@ func (b *Bridge) Finish(ctx context.Context, c *Checkout, code string) (string, 
 		return "", fmt.Errorf("%w: the store kept no address", ErrUnavailable)
 	}
 	start := map[string]any{"addressId": addrID}
-	if sefid {
+	if b.sefidStore(ctx) {
 		start["sefidConversation"] = "dcp-bridge-" + c.ID // the store's own record of where the order came from
 	}
 	e, err = b.call(ctx, "checkout.start", start, oa.CallOptions{Identity: &who, IdempotencyKey: c.ID})
@@ -783,12 +866,28 @@ func (b *Bridge) Finish(ctx context.Context, c *Checkout, code string) (string, 
 	if c.Pay == "" {
 		return "", fmt.Errorf("%w: the store gave no pay link", ErrUnavailable)
 	}
-	c.Who, c.Order, c.Status, c.Updated = &who, order.ID, "complete_in_progress", b.now()
+	c.Order, c.Status, c.Updated = order.ID, "complete_in_progress", b.now()
 	if order.Total.Amount > 0 {
 		c.Total = order.Total.Amount // the store's own total, shipping included
 	}
 	return c.Pay, b.sessions().Put(ctx, c)
 }
+
+// AddressError is an address that does not fit: against the store's form (Problem) before it is sent, or the
+// store's own «no» to it (Store).
+type AddressError struct {
+	Problem Problem
+	Store   *StoreError
+}
+
+func (e *AddressError) Error() string {
+	if e.Store != nil {
+		return "the store refused the address: " + e.Store.Error()
+	}
+	return "the address's " + e.Problem.Field.Key + " is " + e.Problem.Kind
+}
+
+func (e *AddressError) Unwrap() error { return ErrInvalid }
 
 // statusOf maps an error to an HTTP status for the REST faces.
 func statusOf(err error) int {

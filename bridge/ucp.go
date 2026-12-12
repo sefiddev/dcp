@@ -184,6 +184,7 @@ type ucpIn struct {
 			Destinations []struct {
 				Street   string `json:"street_address"`
 				City     string `json:"address_locality"`
+				Region   string `json:"address_region"`
 				Postcode string `json:"postal_code"`
 				Country  string `json:"address_country"`
 			} `json:"destinations"`
@@ -201,7 +202,7 @@ func (u ucpIn) input() Input {
 	}
 	if u.Fulfillment != nil && len(u.Fulfillment.Methods) > 0 && len(u.Fulfillment.Methods[0].Destinations) > 0 {
 		d := u.Fulfillment.Methods[0].Destinations[0]
-		in.Address = &Address{Line: d.Street, City: d.City, Postcode: d.Postcode, Country: d.Country}
+		in.Address = &Address{Line: d.Street, City: d.City, Region: d.Region, Postcode: d.Postcode, Country: d.Country}
 	}
 	return in
 }

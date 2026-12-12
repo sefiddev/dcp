@@ -71,6 +71,7 @@ type acpIn struct {
 			LineOne    string `json:"line_one"`
 			LineTwo    string `json:"line_two"`
 			City       string `json:"city"`
+			State      string `json:"state"`
 			Country    string `json:"country"`
 			PostalCode string `json:"postal_code"`
 		} `json:"address"`
@@ -94,7 +95,7 @@ func (a acpIn) input() Input {
 			if f.Address.LineTwo != "" {
 				line += ", " + f.Address.LineTwo
 			}
-			in.Address = &Address{Line: line, City: f.Address.City, Postcode: f.Address.PostalCode, Country: f.Address.Country}
+			in.Address = &Address{Line: line, City: f.Address.City, Region: f.Address.State, Postcode: f.Address.PostalCode, Country: f.Address.Country}
 		}
 	}
 	return in
@@ -118,7 +119,7 @@ func (b *Bridge) acpSession(c *Checkout) map[string]any {
 		out["buyer"] = map[string]any{"email": c.Buyer.Email, "first_name": c.Buyer.Name, "phone_number": c.Buyer.Phone}
 	}
 	if c.Address.Line != "" {
-		out["fulfillment_details"] = map[string]any{"name": c.Buyer.Name, "address": map[string]any{"line_one": c.Address.Line, "city": c.Address.City, "postal_code": c.Address.Postcode, "country": c.Address.Country}}
+		out["fulfillment_details"] = map[string]any{"name": c.Buyer.Name, "address": map[string]any{"line_one": c.Address.Line, "city": c.Address.City, "state": c.Address.Region, "postal_code": c.Address.Postcode, "country": c.Address.Country}}
 	}
 	if c.Status == "requires_escalation" || c.Status == "complete_in_progress" {
 		out["continue_url"] = b.ContinueURL(c.ID)

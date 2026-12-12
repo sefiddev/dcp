@@ -336,8 +336,9 @@ A business that sells declares this profile and offers any of these tools with t
 | `cart.remove` | `lineId` | `cart@1` | confirm none |
 | `cart.clear` | — | `cart@1` | confirm none |
 | `cart.merge` | `guest` | `cart@1` | signin yes |
+| `addresses.form` | `country`? | `address-form@1` | public, read |
 | `addresses.list` | — | `address-list@1` | signin yes |
-| `addresses.add` | `city`, `line`, `postcode`, `recipient`?, `phone`? | `address-list@1` | signin yes, confirm none |
+| `addresses.add` | `city`, `line`, `postcode`, `region`?, `country`?, `recipient`?, `phone`? | `address-list@1` | signin yes, confirm none |
 | `checkout.start` | `addressId`, `coupon`?, `options`? | `order@1` with a `pay` link | signin yes, **confirm yes** |
 | `orders.list` | `limit`? | `order-list@1` | signin yes |
 | `orders.get` | `id` | `order@1` | signin yes |
@@ -346,6 +347,8 @@ A business that sells declares this profile and offers any of these tools with t
 
 - **A guest's cart:** cart tools called with no identity carry `_meta["io.github.sefiddev/open-action-guest"]` (32 characters, stable per conversation). After the sign-in, the agent calls `cart.merge` once.
 - **Several lines in one call (optional):** `cart.add` MAY take `items`, a list of `{"productId", "variantId"?, "quantity"}`, so a cart of several products is one round trip instead of one per line. A business that takes it declares `items` in the tool's `inputSchema`; an agent MUST NOT send `items` to one that does not. Each line is added as if it came alone; when any line is limited or refused the result says so with the cart as it now is.
+- **The address form (optional):** every country writes an address its own way (a province and a city, a state and a ZIP code, a county), and every business ships to its own places under its own names. A business that has a list offers `addresses.form`: its fields in the order a person fills them, and its places as a tree. The agent shows the choose fields as lists (the city list follows the region) and sends `addresses.add` the chosen place's `id` when it has one, else its `name`, exactly. With no `country`, the form is for the business's first country; `countries` lists the others it ships to. A business without it takes typed text, as before; an agent checks the required fields and patterns before it asks for a sign-in code, so a buyer is not sent a code for an address the business would refuse.
+- **Saying why (Sefid's store profile and any business that wants to):** a refusal of `signin.verify` names its kind in the result's `data.error`: `bad_code`, `expired_code`, `too_many_tries`, or `not_allowed` (an account the business does not let buy this way, such as its own staff); of `signin.start`: `cooldown`, `daily_limit`, `bad_phone`. An agent shows each its own line; «wrong code» for every refusal sends a buyer typing a right code again.
 - **Anything else** the business does (an inquiry, back-in-stock, delivery dates, a booking, «change that colour») is an ordinary tool with its own `when`.
 
 ### 9.2 Shared types, version 1
@@ -357,8 +360,13 @@ product@1      {"id", "title", "url"?, "image"?, "price": money, "salePrice"?: m
 product-list@1 {"products": [product@1], "results"?: [{"q", "products": [product@1]}]}
 cart@1         {"rev": integer, "lines": [{"lineId", "productId", "title", "quantity", "price": money, "total": money}],
                 "total": money, "limited"?: {"productId", "asked", "added", "inCart", "max"}}
-address@1      {"id", "label"?, "city", "line", "postcode"?, "recipient"?, "phone"?}
+address@1      {"id", "label"?, "city", "line", "postcode"?, "region"?, "country"?: ISO 3166-1 alpha-2,
+                "recipient"?, "phone"?}
 address-list@1 {"addresses": [address@1]}
+address-form@1 {"country": ISO 3166-1 alpha-2, "countries"?: [{"code", "name"}],
+                "fields": [{"key", "label"?, "required"?: bool, "choose"?: bool, "pattern"?, "hint"?}],
+                "places"?: [place]}
+place          {"name", "id"?, "places"?: [place]}
 order@1        {"id", "number", "status", "date", "total": money, "lines"?: [...], "tracking"?: string,
                 "links"?: [link@1]}
 order-list@1   {"orders": [order@1], "summary"?: [{"status", "count", "latest"}]}
@@ -367,6 +375,7 @@ notice@1       {"text", "until"?}
 ```
 
 - **`cart@1.rev`** is the cart's version: many writers (the site, devices, agents) write with compare-and-set on it.
+- **`address-form@1`:** `key` is an `address@1` key (`region`, `city`, `line`, `postcode`, `recipient`, `phone`) or the business's own. A field with `choose` takes a place: the first choose field from `places`, the next from the chosen place's `places`; a choose field with no list left is typed. `pattern` is the whole value (a regular expression in the subset RE2 and ECMAScript share), checked after Persian and Arabic digits are read as 0 to 9; `label` and `hint` are in the business's language.
 
 ## 10. Versions and MCP rules
 

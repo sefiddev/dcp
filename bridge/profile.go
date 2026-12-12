@@ -129,7 +129,7 @@ func storeNo(data json.RawMessage) *StoreError {
 		if r.Error == "" {
 			r.Error = "refused"
 		}
-		return &StoreError{Code: r.Error, Text: r.Message}
+		return &StoreError{Code: r.Error, Text: r.Message, Store: r.Error}
 	}
 	return nil
 }
