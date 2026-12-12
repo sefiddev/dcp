@@ -635,6 +635,11 @@ func (s *Server) call(ctx context.Context, req Request, sealed bool, agent strin
 			}
 		}
 	}
+	if s.full() && sealed {
+		// only a DCP client reads a sealed answer, and it reads structuredContent: the text copy MCP asks for plain
+		// clients is left out, about half of every read's bytes (spec §4.5; DCP lightness, 2026-12-12)
+		res.Content = []Content{}
+	}
 	return ok(req.ID, res)
 }
 

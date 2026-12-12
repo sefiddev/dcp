@@ -27,6 +27,7 @@ $srv = new Server(array(
     'sessionPut' => function ($st, $agent) use ($dir) { file_put_contents("$dir/s-{$st['id']}.json", json_encode(array('st' => $st, 'agent' => $agent))); },
     'seen' => function ($sid, $nonce) use ($dir) { $f = "$dir/n-" . md5("$sid|$nonce"); if (is_file($f)) return true; touch($f); return false; },
     // a keyed call's result (§13.2), in a file as a shop keeps it in its database
+    'ids' => function ($key, $value = null) use ($dir) { $f = "$dir/i-" . md5($key); if ($value === null) return is_file($f) ? json_decode(file_get_contents($f), true) : null; file_put_contents($f, json_encode($value)); return null; },
     'kept' => function ($key, $value = null) use ($dir) { $f = "$dir/k-" . md5($key); if ($value === null) return is_file($f) ? json_decode(file_get_contents($f), true) : null; file_put_contents($f, json_encode($value)); return null; },
     'tools' => array(
         $tool('products.search', array('public' => true, 'read' => true), function ($c) { return Protocol::answer(Protocol::done('product-list@1', array('products' => array(array('id' => '1', 'title' => (string) $c['args']['q']))), array('mode' => 'ttl', 'ttl' => 60, 'scope' => 'public'))); }),

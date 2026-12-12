@@ -227,6 +227,7 @@ A tool's `structuredContent`:
   - `refused`: it will not be done as asked; `reason` says why in plain words.
 - **The agent never reports `needs` or `refused` as done.**
 - **The text:** `isError` is true only for `refused`. The text content repeats `reason.text`, for plain MCP clients.
+- **No text copy when sealed:** a DCP 1.0 business answers a sealed `tools/call` with `"content": []`. Only a DCP client can read a sealed answer, and it reads `structuredContent`; the copy MCP asks for plain clients (the reason, then the data as JSON) doubled every read's bytes. A plain answer keeps it.
 
 ### 6.2 Standard reason codes (a list that only grows)
 

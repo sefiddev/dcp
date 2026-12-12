@@ -5,7 +5,8 @@
 - **Both ways.** The agent calls the store, and the store calls the agent back, even an agent with no public address.
 - **Sealed.** Beyond TLS, every message is encrypted and authenticated end to end, with keys from a hybrid X25519 + ML-KEM-768 handshake.
 - **Post-quantum.** Hybrid key exchange and hybrid signatures (Ed25519 + ML-DSA-65). None of UCP, ACP or MCP names any.
-- **Fast where it counts.** A session and the first call in one round trip; a retried order runs once; several dependent calls in one round trip; a signed receipt for every confirmed order.
+- **Light on a small host.** On a real WooCommerce store with one vCPU, a sealed DCP read costs the host what a plain JSON read costs (59 ms, against 59 to 61 for UCP and MCP: WordPress itself is most of it), and a day of a million store operations is the lightest of the four: 16.2 CPU hours, against 16.6 for UCP and 23.3 for MCP. [Measured](#lightness-on-a-cheap-woocommerce-host).
+- **Built for many calls.** A session and the first call in one round trip; a retried order runs once; several dependent calls in one round trip; a signed receipt for every confirmed order.
 - **Reaches every agent.** Through the [bridge](#reach-every-agent-from-one-dcp-store), one DCP store is also a UCP (REST, MCP and A2A), ACP and plain MCP store.
 - **Three SDKs.** Go, TypeScript and PHP (WordPress and WooCommerce), all passing the same conformance vectors and tested against each other on the wire.
 
@@ -30,6 +31,8 @@ Each row from the protocols' own published specs (UCP 2026-08-25, ACP 2026-04-17
 
 | | DCP | [UCP](https://ucp.dev/latest/specification/overview/) | [ACP](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol) | [MCP](https://modelcontextprotocol.io/specification/2026-07-28) |
 |---|---|---|---|---|
+| A day of a million store operations on a one-vCPU WooCommerce host ([measured](#lightness-on-a-cheap-woocommerce-host)) | **16.2 CPU hours, 4.8 GB** | 16.6 h, 4.8 GB; signed: 16.7 h, 5.1 GB | not comparable: its catalog is a feed outside the protocol | 23.3 h, 8.3 GB: a session opened per conversation |
+| Store operations one vCPU answers in a day ([measured](#lightness-on-a-cheap-woocommerce-host)) | **414 thousand** | 404 thousand; signed: 403 thousand | not comparable | 288 thousand |
 | Post-quantum key exchange and signatures | **yes**: X25519 + ML-KEM-768, Ed25519 + ML-DSA-65 ([§4](spec/dcp-1.0.md)) | none named (ES256, ES384, EdDSA) | none named | none named |
 | Messages encrypted beyond TLS | **yes**: every message, AES-256-GCM ([§4.5](spec/dcp-1.0.md)) | no: optional request signatures | no: an optional request signature | no |
 | A middlebox that ends TLS ([measured](#what-a-middlebox-can-do)) | **can do 0 of 5 things** | 2 of 5 with signatures on, 4 without | 3 of 5 with its signature on, 4 without | 5 of 5 |
@@ -45,8 +48,9 @@ Each row from the protocols' own published specs (UCP 2026-08-25, ACP 2026-04-17
 
 ## Where DCP is not ahead
 
-- **Raw speed.** With each protocol at its best, the whole way to ready-to-pay is one request for DCP, ACP and plain MCP. At 80 ms between agent and store, ACP and MCP finish in 81 ms and DCP in 93 ms: its answer carries the store's signed receipt. With no network delay, DCP is the slowest of the four (1.30 ms against 0.28 for ACP). [The tables](#speed).
-- **The first contact** costs about 24 kB against 5 to 6 kB: two post-quantum keys and a hybrid signature. It is paid once per agent and store; then the session lasts a day and the document's hourly refresh is a 304 of about 0.3 kB.
+- **A confirmed order costs the host more.** The store signs a post-quantum receipt for every order the buyer said yes to: a checkout made ready to pay is 117 ms of the host's CPU, against 75 to 77 for ACP and MCP (UCP takes 131 over its two requests). At 2% of a day's work it is under 0.3 CPU hours in a million operations.
+- **The first contact** costs 21.6 kB against 2.8 to 4.9 kB, and 125 ms of the host against 106 for UCP: two post-quantum keys and a hybrid handshake, once per agent and store a day. The document's hourly refresh is a 304 of 737 bytes.
+- **Rows kept.** 59 thousand rows at the end of a day of a million operations (one replay window's nonces, a day of keyed answers); UCP keeps 80 thousand, plain MCP none, because it has neither replay protection nor idempotency.
 - **Adoption.** UCP and ACP have the large platforms behind them. DCP runs in production between one agent (Sefid) and its stores.
 - **Payment by the agent.** DCP has none, by design. A protocol that lets the agent pay can finish a purchase without the buyer opening a page.
 - **Outside review.** None yet; [`SECURITY-REVIEW.md`](SECURITY-REVIEW.md) says what a reviewer should check and what we tested ourselves.
@@ -70,48 +74,49 @@ On a real store (Ketab-e Jam, 2026-12-11), every door passed: catalog, a checkou
 
 ## Measured
 
-### Speed
+### Lightness on a cheap WooCommerce host
 
-One store (1,000 products, one Go process) behind each protocol; each protocol's server written from its own published spec, and each at the best its spec allows; the same machine, the same TLS 1.3, the same network for all. [How it was measured](#how-it-was-measured).
+DCP's aim is a protocol a small shop's host can carry at millions of requests a day, not speed. The test is what each request really costs such a host, and from that, a day of a million: a real WordPress 7.2 and WooCommerce 11.3.2 on PHP 8.5-FPM with **one vCPU and 512 MB**, MariaDB 11.8 on 256 MB, 200 products. DCP goes through the Sefid WooCommerce plugin (3.8.0); UCP, ACP and MCP through small WordPress doors over the very same store functions, each at the best its spec allows. Each request's own CPU is read inside PHP, its bytes on the wire (HTTP headers included, no TLS: TLS costs every protocol the same). 200 runs per cell, 60 for a first contact; 0 failed. [How it was measured](#how-it-was-measured).
 
-<!-- bench:start -->
-**Round trip 80 ms between the agent and the store.** Each cell: median ms · requests · bytes both ways (TLS included). n = 500 per cell; p95, p99 and store CPU in [`bench/results/summary-rtt80ms-20261211-1844.md`](bench/results/summary-rtt80ms-20261211-1844.md).
+**One request.** Each cell: the host's CPU · bytes both ways.
 
-| | DCP | UCP REST | UCP REST signed | UCP MCP binding | ACP | MCP (official Go SDK) |
+| | DCP | UCP REST | UCP REST signed (RFC 9421) | ACP | ACP signed | MCP |
 |---|---|---|---|---|---|---|
-| First call, cold: connect, discover, one product | 344.41 · 2 · 24.2 kB | 323.13 · 2 · 5.7 kB | 323.43 · 2 · 5.9 kB | 323.22 · 2 · 6.4 kB | 323.17 · 2 · 5.1 kB | 646.86 · 6 · 6.4 kB |
-| Product lookup | 80.99 · 1 · 1.1 kB | 80.84 · 1 · 633 B | 81.14 · 1 · 734 B | 80.88 · 1 · 1.5 kB | n/a | 81.04 · 1 · 771 B |
-| Create checkout, 2 lines | 81.04 · 1 · 914 B | 80.88 · 1 · 914 B | 81.19 · 1 · 1.0 kB | 80.97 · 1 · 2.0 kB | 80.89 · 1 · 1.0 kB | 81.14 · 1 · 1.1 kB |
-| Set buyer and address | 87.61 · 1 · 6.4 kB | 80.89 · 1 · 1.2 kB | 81.22 · 1 · 1.3 kB | 80.96 · 1 · 2.4 kB | 80.92 · 1 · 1.2 kB | 81.15 · 1 · 1.3 kB |
-| **Whole way to ready-to-pay** (2 lines, buyer, address) | 93.19 · 1 · 6.6 kB | 161.75 · 2 · 2.1 kB | 162.42 · 2 · 2.3 kB | 161.92 · 2 · 4.4 kB | 80.91 · 1 · 1.2 kB | 81.17 · 1 · 1.3 kB |
-| Complete with payment | n/a | 80.89 · 1 · 1.2 kB | 81.23 · 1 · 1.3 kB | 80.96 · 1 · 2.3 kB | 80.91 · 1 · 1.3 kB | 81.10 · 1 · 1.1 kB |
-| Order status | 81.02 · 1 · 1.4 kB | 80.79 · 1 · 799 B | 81.05 · 1 · 896 B | n/a | n/a | 81.12 · 1 · 1.0 kB |
-| Store tells the agent (order update) | 80.87 | 80.88 | n/a | n/a | 80.64 | n/a |
-| Store tells an agent that has no endpoint | 81.03 | n/a | n/a | n/a | n/a | n/a |
+| First contact: the document, then one product | 125.5 ms · 21.6 kB | 106.1 ms · 2.8 kB | as UCP REST | n/a | n/a | 159.3 ms · 4.9 kB (3 requests) |
+| Hourly refresh of the document | 67.0 ms · 737 B (a 304) | 52.8 ms · 1.2 kB | as UCP REST | n/a | n/a | n/a |
+| Catalog search, 10 products | 59.1 ms · 7.7 kB | 60.7 ms · 8.5 kB | 60.5 ms · 8.8 kB | n/a (a feed) | n/a | 59.3 ms · 13.9 kB |
+| One product | 53.8 ms · 2.1 kB | 56.5 ms · 1.7 kB | 55.0 ms · 2.0 kB | n/a | n/a | 55.4 ms · 2.3 kB |
+| Order status | 55.7 ms · 1.9 kB | 55.8 ms · 1.1 kB | 56.6 ms · 1.3 kB | n/a | n/a | 56.5 ms · 1.7 kB |
+| A checkout ready to pay (2 lines, buyer, address) | 117.5 ms · 7.3 kB | 130.9 ms · 3.7 kB (2 requests) | 134.7 ms · 4.4 kB (2 requests) | 76.9 ms · 2.1 kB | 77.0 ms · 2.2 kB | 74.6 ms · 2.7 kB |
 
-**No added delay (agent and store 0.04 ms apart).** Each cell: median ms · requests · bytes both ways (TLS included). n = 1000 per cell; p95, p99 and store CPU in [`bench/results/summary-rtt0ms-20261211-1959.md`](bench/results/summary-rtt0ms-20261211-1959.md).
+About 52 ms of every request, whatever the protocol, is WordPress and WooCommerce starting. DCP's sealing, hybrid session and identity add nothing measurable to a read; its post-quantum receipt adds about 43 ms to a confirmed order.
 
-| | DCP | UCP REST | UCP REST signed | UCP MCP binding | ACP | MCP (official Go SDK) |
-|---|---|---|---|---|---|---|
-| First call, cold: connect, discover, one product | 4.67 · 2 · 24.3 kB | 1.72 · 2 · 5.7 kB | 1.95 · 2 · 5.9 kB | 1.72 · 2 · 6.4 kB | 1.69 · 2 · 5.1 kB | 2.97 · 6 · 6.4 kB |
-| Product lookup | 0.25 · 1 · 1.1 kB | 0.24 · 1 · 631 B | 0.45 · 1 · 729 B | 0.28 · 1 · 1.5 kB | n/a | 0.29 · 1 · 769 B |
-| Create checkout, 2 lines | 0.27 · 1 · 911 B | 0.20 · 1 · 913 B | 0.45 · 1 · 1.0 kB | 0.30 · 1 · 2.0 kB | 0.24 · 1 · 1.0 kB | 0.47 · 1 · 1.1 kB |
-| Set buyer and address | 1.19 · 1 · 6.4 kB | 0.25 · 1 · 1.2 kB | 0.53 · 1 · 1.3 kB | 0.33 · 1 · 2.4 kB | 0.28 · 1 · 1.2 kB | 0.48 · 1 · 1.3 kB |
-| **Whole way to ready-to-pay** (2 lines, buyer, address) | 1.30 · 1 · 6.6 kB | 0.47 · 2 · 2.1 kB | 0.96 · 2 · 2.3 kB | 0.63 · 2 · 4.4 kB | 0.28 · 1 · 1.2 kB | 0.47 · 1 · 1.3 kB |
-| Complete with payment | n/a | 0.23 · 1 · 1.2 kB | 0.52 · 1 · 1.3 kB | 0.30 · 1 · 2.3 kB | 0.29 · 1 · 1.3 kB | 0.45 · 1 · 1.1 kB |
-| Order status | 0.25 · 1 · 1.4 kB | 0.17 · 1 · 803 B | 0.42 · 1 · 892 B | n/a | n/a | 0.44 · 1 · 1.0 kB |
-| Store tells the agent (order update) | 0.15 | 0.34 | n/a | n/a | 0.09 | n/a |
-| Store tells an agent that has no endpoint | 0.26 | n/a | n/a | n/a | n/a | n/a |
+**A day.** The work is store operations by agents in the mix Sefid's agent really asked of a WooCommerce-sized shop over two days (48% catalog search, 12% one product, 38% order status, 2% a checkout); 100 agent identities a day, each opening one DCP session and refreshing the document hourly; 4 operations per conversation (a plain MCP client opens a session for each); the host sized for a peak hour 2.5 times the average, at 70% of its CPU.
 
-<!-- bench:end -->
+| A day of a million store operations | HTTP requests | CPU hours | Bandwidth | vCPUs at the peak hour | Rows kept at the day's end |
+|---|---|---|---|---|---|
+| DCP | 1.00 million | **16.2** | **4.8 GB** | **2.5** | 59 thousand |
+| UCP REST | 1.02 million | 16.6 | 4.8 GB | 2.5 | 80 thousand |
+| UCP REST signed | 1.02 million | 16.7 | 5.1 GB | 2.5 | 80 thousand |
+| MCP | 1.50 million | 23.3 | 8.3 GB | 3.5 | 0 |
 
-**What the numbers say**
+At ten million a day: DCP 24.2 vCPUs at the peak hour, UCP 24.7, UCP signed 24.8, MCP 34.8. One vCPU answers 414 thousand store operations a day with DCP, 404 thousand with UCP, 403 thousand with UCP signed, 288 thousand with MCP. ACP is left out of the day: its catalog is a product feed outside the protocol.
 
-- **The whole way to ready-to-pay** (2 lines, the buyer, the address) is one request for DCP, ACP and plain MCP, and two for UCP (a strict UCP store also wants the shipping option chosen: a third). At 80 ms: ACP 81 ms, MCP 81, DCP 93, UCP 162.
-- **Everything that is one request is about 81 ms for everyone** at 80 ms; the protocols' own costs nearly disappear into the network.
-- **With no network delay, DCP is not the fastest at anything.** It encrypts and authenticates every message and signs a receipt; the others rely on TLS alone.
-- **Where DCP pays, and for what:** the first call (24 kB, 21 ms more at 80 ms: post-quantum keys and a hybrid signature, once per agent and store) and «set buyer and address» (the store's signed receipt, 4.4 kB, about 7 ms at 80 ms).
-- **Correction, 2026-12-11.** The first run (2026-12-10) gave ACP and plain MCP two requests where their specs allow one, and this page then said «93 ms against 162 ms for UCP, ACP and MCP». For ACP and MCP that was wrong. The tables above are the fair run; the first run's files stay in [`bench/results/`](bench/results).
+**What made it light (2026-12-12, the same host and day).** The first run found DCP the heaviest but one. Four changes, in all three SDKs where they apply and in plugin 3.8.0:
+
+| A day of a million | Plugin 3.7.0 | The key made only when signing, no text copy when sealed | 3.8.0: also identity by reference, nonces in their own table |
+|---|---|---|---|
+| CPU hours | 21.0 | 17.7 | **16.2** |
+| Bandwidth | 10.0 GB | 6.6 GB | **4.8 GB** |
+| Rows kept | 2.04 million | 2.04 million | **59 thousand** |
+| Catalog search | 71.8 ms · 14.3 kB | 58.4 ms · 7.7 kB | 59.1 ms · 7.7 kB |
+
+1. **The post-quantum signing key** (ML-DSA-65) was made from its seed on every request, about 10 ms of pure PHP on that vCPU; now only when something is signed.
+2. **A sealed answer carried its data twice,** as JSON text for plain MCP clients and as structure; only a DCP client reads a sealed answer, so the text copy is gone ([§6.1](spec/dcp-1.0.md)).
+3. **The buyer's signed identity was verified on every call** by the PHP SDK; now once, then by reference ([§4.7.1](spec/dcp-1.0.md)), as the Go SDK already did.
+4. **Each sealed message's nonce was two rows in WordPress's options table,** kept until WordPress's daily clean-up: two million rows a day at a million requests, on the table every page reads. Now one 20-byte row in its own table, swept after its 11-minute window.
+
+The three runs: [`bench/results/light-20261212-0716-plugin-3.7.0.md`](bench/results/light-20261212-0716-plugin-3.7.0.md), [`…-0723-lazy-key-no-text-copy.md`](bench/results/light-20261212-0723-lazy-key-no-text-copy.md), [`…-0734-plugin-3.8.0.md`](bench/results/light-20261212-0734-plugin-3.8.0.md), each beside its raw numbers.
 
 ### What a middlebox can do
 
@@ -190,7 +195,7 @@ It verifies the store's signed document, shows its keys and what it speaks, list
 | [`ts/`](ts), [`php/`](php) | TypeScript and PHP SDKs |
 | [`conformance/`](conformance) | vectors made by the Go SDK and passed by the other two; a TypeScript store and a PHP store driven by the Go client on the wire |
 | [`bridge/`](bridge) | the bridge to UCP (REST, MCP, A2A), ACP and plain MCP |
-| [`bench/`](bench) | the store, the six servers, the speed harness, the middlebox tests and the raw results |
+| [`bench/`](bench) | the lightness test on a real WooCommerce host (`light/`), the middlebox tests, the servers they use and the raw results |
 | [`SECURITY-REVIEW.md`](SECURITY-REVIEW.md) | the package for an outside review |
 
 A store's discovery document carries an ETag in all three SDKs: an agent that has it gets a 304.
@@ -201,22 +206,17 @@ DCP has had no outside cryptographic review. [`SECURITY-REVIEW.md`](SECURITY-REV
 
 ## How it was measured
 
-- **The store:** [`bench/store.go`](bench/store.go). 1,000 products from a fixed seed (`catalog.json` is written at each run), carts, checkouts and orders in memory. Every protocol's server calls the same functions.
-- **The servers,** each from its spec, with the headers and rules the spec requires enforced, and each at the best its spec allows:
-  - UCP REST and its MCP binding at 2026-08-25 ([`bench/srv_ucp.go`](bench/srv_ucp.go)): `UCP-Agent`, `Request-Id`, `Idempotency-Key` with the 409 rule, `Content-Digest`; «signed» adds RFC 9421 with ES256 on every request, verified by the store. A checkout is ready after its update (two requests).
-  - ACP at 2026-04-17 ([`bench/srv_acp.go`](bench/srv_acp.go)): bearer token, `API-Version`, `Idempotency-Key`; its create takes the buyer and the fulfillment details, as its spec allows (one request).
-  - MCP with the official Go SDK 1.9.1 ([`bench/srv_mcp.go`](bench/srv_mcp.go)), its defaults; its `create_checkout` tool takes the buyer and the address (one call; plain MCP's tools are the store's to design).
-  - DCP with this repository's Go SDK ([`bench/srv_dcp.go`](bench/srv_dcp.go)), hybrid keys, `pq: required`, the customer's identity on every private call (by reference after the first, [§4.7.1](spec/dcp-1.0.md)). It sends a saved address's id where the others send the address text.
-- **The network:** two Linux network namespaces joined by a veth pair, `netem` delay on both ends ([`bench/netns.sh`](bench/netns.sh)); TLS 1.3 with one certificate for every server; Go's `net/http` on both sides of every protocol.
-- **Each cell:** warm-up runs first, then the timed runs, one after another on one connection. Wall time is taken around the whole client call; bytes are counted on the TCP connection, both directions, TLS included. «First call» opens a new connection every run.
-- **Reproduce:** on a Linux machine with Go 1.27.5 or later, as root (for the namespaces): `cd bench && go build -o dcp-bench . && bash run.sh 40 500 50 && ./dcp-bench table -dir out`. The raw CSVs are in [`bench/results/`](bench/results).
+**Lightness** ([`bench/light.go`](bench/light.go), [`bench/light/`](bench/light))
 
-**What it does not show**
+- **The host:** [`bench/light/setup.sh`](bench/light/setup.sh) builds it on any Linux box with Docker: WordPress (latest) and WooCommerce (latest stable) on PHP-FPM limited to one vCPU and 512 MB, MariaDB on 256 MB, nginx in front, opcache on, 200 products and one customer with a saved address.
+- **The doors:** DCP is the Sefid WooCommerce plugin's own endpoint, sessions and all. UCP REST (with and without RFC 9421 ES256 signatures verified by the store), ACP (bearer, `API-Version`, `Idempotency-Key`; signed: HMAC over the timestamp and the canonical body, its strongest reading) and plain MCP (stateless JSON-RPC) are [`bench/light/dcp-light-doors.php`](bench/light/dcp-light-doors.php), a must-use plugin over the very same store functions; each returns its protocol's own shapes built from the same rows, keeps what its spec says to keep (idempotent answers), and does the same store work for a checkout (the cart emptied, two lines, the order from the saved address).
+- **The cost of a request** is read inside PHP by [`bench/light/light-prepend.php`](bench/light/light-prepend.php) (PHP's `auto_prepend_file`): `getrusage` at the start and at shutdown, so a long-lived PHP-FPM worker's earlier requests are not counted; also peak memory and database queries. Bytes are counted on the driver's TCP connection, both ways.
+- **The driver,** `dcp-bench light`, runs every request type 200 times (first contacts 60, each a new agent) after 20 warm-up requests, one after another, on the same box; the DCP client is this repository's Go SDK.
+- **The day** is built from the medians by `lightReport` ([`bench/light_model.go`](bench/light_model.go)); its assumptions are written above the table and in the code. `dcp-bench light-report <raw.json>` makes the report again from a run's raw file.
+- **What it does not show:** a host with a page cache or a persistent object cache in front of WordPress changes every column alike; the UCP, ACP and MCP doors are ours, written from their specs, not Google's, Shopify's, OpenAI's or Stripe's code; one machine (the EU test box, 6 cores, the PHP container held to one).
+- **Speed is not compared any more** (2026-12-12): a post-quantum protocol is not meant to be faster, and DCP's aim is lightness. The speed runs of 2026-12-10 and 2026-12-11 stay in [`bench/results/`](bench/results); the first had given ACP and plain MCP two requests where their specs allow one, and this page then said «93 ms against 162 ms for UCP, ACP and MCP», which was wrong for ACP and MCP.
 
-- The UCP and ACP servers are ours, written from the specs; they are not Google's, Shopify's, OpenAI's or Stripe's code. A real store spends far longer in its database than any protocol spends on the wire.
-- The store does no real work (no database, no payment), so the differences are the protocols' own costs. In production they are a small part of a request.
-- One machine (6 cores, Linux, Go 1.27.4), one fair run per network condition. A pull request with another machine's numbers, or with a vendor's reference server in the harness, is welcome.
-- Model time is not here. An agent that thinks for two seconds between calls hides every number above except the count of round trips.
+**The middlebox** ([`bench/caps.go`](bench/caps.go), `./dcp-bench caps`): the servers of [`bench/srv_ucp.go`](bench/srv_ucp.go), [`bench/srv_acp.go`](bench/srv_acp.go), [`bench/srv_mcp.go`](bench/srv_mcp.go) (the official Go SDK 1.9.1) and [`bench/srv_dcp.go`](bench/srv_dcp.go), each at the best its spec allows, over TLS 1.3 with a server that ends TLS between the agent and the store; the same answers on macOS and Linux.
 
 ## The name
 

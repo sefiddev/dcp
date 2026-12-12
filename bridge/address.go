@@ -81,6 +81,9 @@ func (b *Bridge) Form(ctx context.Context, country string) AddressForm {
 	}
 	if ok {
 		b.forms[country] = cachedForm{form, time.Now()}
+		if country == "" && form.Country != "" {
+			b.forms[strings.ToUpper(form.Country)] = cachedForm{form, time.Now()} // the store's first country is the same form
+		}
 	} else {
 		// a failed read is tried again in a minute, not an hour
 		b.forms[country] = cachedForm{form, time.Now().Add(-59 * time.Minute)}

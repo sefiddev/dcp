@@ -58,6 +58,12 @@ func main() {
 		run(os.Args[2:])
 	case "table":
 		table(os.Args[2:])
+	case "light":
+		light(os.Args[2:])
+		return
+	case "light-report":
+		lightAgain(os.Args[2:])
+		return
 	case "caps":
 		caps(os.Args[2:])
 	default:

@@ -156,7 +156,8 @@ func TestEndToEnd(t *testing.T) {
 			// with identity, refused in the shop's words
 			me := &Claims{Phone: "+989120000000", Via: "business"}
 			r, _ = w.client.Call(ctx, w.site, "orders.list", nil, CallOptions{Identity: me})
-			if !r.IsError || r.Content[0].Text != "No orders yet." {
+			// the shop's words in the envelope; a sealed answer carries no text copy (only a DCP client reads it)
+			if !r.IsError || r.StructuredContent.Reason == nil || r.StructuredContent.Reason.Text != "No orders yet." || len(r.Content) != 0 {
 				t.Fatalf("refused: %+v", r)
 			}
 			// identity reaches the tool

@@ -63,7 +63,7 @@ func TestInteropWithTypeScript(t *testing.T) {
 				t.Fatalf("needs signin: %+v", r.StructuredContent)
 			}
 			r, _ = c.Call(ctx, site, "orders.list", nil, CallOptions{Identity: me})
-			if !r.IsError || r.Content[0].Text != "No orders yet." {
+			if !r.IsError || r.StructuredContent.Reason == nil || r.StructuredContent.Reason.Text != "No orders yet." || len(r.Content) != 0 {
 				t.Fatalf("refused: %+v", r)
 			}
 			r, _ = c.Call(ctx, site, "addresses.add", nil, CallOptions{Identity: me})
@@ -204,7 +204,7 @@ func TestInteropWithPHP(t *testing.T) {
 			if r, _ = c.Call(ctx, site, "orders.list", nil, CallOptions{}); r.StructuredContent.Reason.Code != ReasonSignin {
 				t.Fatalf("needs signin: %+v", r.StructuredContent)
 			}
-			if r, _ = c.Call(ctx, site, "orders.list", nil, CallOptions{Identity: me}); !r.IsError || !strings.HasPrefix(r.Content[0].Text, "No orders yet.") {
+			if r, _ = c.Call(ctx, site, "orders.list", nil, CallOptions{Identity: me}); !r.IsError || r.StructuredContent.Reason == nil || !strings.HasPrefix(r.StructuredContent.Reason.Text, "No orders yet.") || len(r.Content) != 0 {
 				t.Fatalf("refused: %+v", r)
 			}
 			if r, _ = c.Call(ctx, site, "addresses.add", nil, CallOptions{Identity: me}); r.ResultType != "input_required" {
@@ -232,6 +232,20 @@ func fastPathPHP(t *testing.T, ctx context.Context, c *Client, site *Site, me *C
 	t.Helper()
 	if site.Doc.DCP != "1" {
 		t.Fatalf("the PHP business does not say dcp 1: %q", site.Doc.DCP)
+	}
+	// §4.7.1 (DCP lightness, 2026-12-12): a fresh identity comes back with its reference, and a call by that reference
+	// is the same person, verified once; a reference this business never gave is -32013, never a sign-out
+	fresh := &Claims{Phone: "+989120000077", Via: "business"}
+	r1, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: fresh})
+	if err != nil || refOf(r1.Meta[MetaIdentity]) == "" {
+		t.Fatalf("no identity reference from PHP: %v %+v", err, r1)
+	}
+	r2, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: fresh})
+	if err != nil || !strings.Contains(string(r2.StructuredContent.Data), "+989120000077") {
+		t.Fatalf("a call by reference: %v %+v", err, r2)
+	}
+	if len(r2.Content) != 0 {
+		t.Fatalf("a sealed answer carried a text copy: %+v", r2.Content)
 	}
 	k := NewKey()
 	a1, err := c.Call(ctx, site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Identity: me, IdempotencyKey: k})

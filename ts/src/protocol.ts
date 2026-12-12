@@ -579,6 +579,9 @@ export class OpenActionServer {
       res = { ...res, _meta: { ...(res._meta ?? {}), [META_RECEIPT]: { time, sig } } };
     }
     if (res._meta === undefined) delete res._meta;
+    // only a DCP client reads a sealed answer, and it reads structuredContent: the text copy MCP asks for plain clients
+    // is left out, about half of every read's bytes (spec §4.5; DCP lightness, 2026-12-12)
+    if (this.full && sealed) res = { ...res, content: [] };
     return ok(id, { resultType: "complete", ...res });
   }
 
