@@ -66,7 +66,8 @@ type Client struct {
 	sessions map[string]*oacrypto.Session
 	tickets  map[string]string // each site's session ticket, when it gave one (§4.8)
 	claims   map[string]signedClaims
-	safe     *http.Client // the §3.2 client, made once when HTTP is nil
+	safe     *http.Client    // the §3.2 client, made once when HTTP is nil
+	unsigned map[string]bool // sites whose standard road did not hold: back on the sealed session
 }
 
 type signedClaims struct {
@@ -399,7 +400,19 @@ func (c *Client) sealedOpt(ctx context.Context, s *Site, method string, params, 
 		return err
 	}
 	if c.signedRoad(s) {
-		return c.signedSend(ctx, s, method, body, out)
+		err := c.signedSend(ctx, s, method, body, out)
+		var rpc *RPCError
+		if err == nil || !errors.As(err, &rpc) || (rpc.Code != CodeSessionNeeded && rpc.Code != CodeRefused) {
+			return err
+		}
+		// the business offers the standard road but its answer says the signature never reached it (a proxy or CDN
+		// that drops Signature headers): this site goes back to the sealed session, and stays there until restart
+		c.mu.Lock()
+		if c.unsigned == nil {
+			c.unsigned = map[string]bool{}
+		}
+		c.unsigned[s.URL] = true
+		c.mu.Unlock()
 	}
 	if early && s.Doc.DCP == "1" && !c.hasSession(s) {
 		answered, err := c.hello(ctx, s, body, out)
@@ -589,7 +602,12 @@ func (c *Client) Forget(siteURL string) {
 
 // signedRoad says whether calls to this business take the standard road (decision 0257).
 func (c *Client) signedRoad(s *Site) bool {
-	return c.Road != "sealed" && s.Doc.Signatures == SigProfile && c.Identity != nil && c.AgentURL != ""
+	if c.Road == "sealed" || s.Doc.Signatures != SigProfile || c.Identity == nil || c.AgentURL == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.unsigned[s.URL]
 }
 
 // signedSend sends one call signed with RFC 9421 over TLS and reads the plain answer.
@@ -616,4 +634,3 @@ func (c *Client) signedSend(ctx context.Context, s *Site, method string, body []
 	}
 	return decode(rb, out)
 }
-

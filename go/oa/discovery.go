@@ -49,8 +49,8 @@ type Document struct {
 	// named by their RFC 7638 thumbprints, the way UCP profiles and Web Bot Auth publish keys.
 	Signatures  string         `json:"signatures,omitempty"`
 	SigningKeys []oacrypto.JWK `json:"signing_keys,omitempty"`
-	Issued   string    `json:"issued"`
-	Sig      string    `json:"sig,omitempty"`
+	Issued      string         `json:"issued"`
+	Sig         string         `json:"sig,omitempty"`
 }
 
 // Rotation is signed by the old key over RotationBytes.

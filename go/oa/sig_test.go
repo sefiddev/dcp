@@ -237,3 +237,33 @@ func TestSignedReceipt(t *testing.T) {
 		t.Fatal("a receipt for other arguments was taken")
 	}
 }
+
+// 2026-12-12: Ketab-e Jam's document offered the standard road, but its CDN dropped the Signature headers, so the
+// store read signed calls as plain and refused them (-32010). The client goes back to the sealed session for that site.
+func TestSignedRoadFallsBackWhenHeadersAreDropped(t *testing.T) {
+	w := signedWorld(t)
+	inner := w.client.http()
+	w.client.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		for _, h := range []string{"Signature", "Signature-Input", HeaderSignatureAgent} {
+			r.Header.Del(h)
+		}
+		return inner.Transport.RoundTrip(r)
+	})}
+	if inner.Transport == nil {
+		w.client.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			for _, h := range []string{"Signature", "Signature-Input", HeaderSignatureAgent} {
+				r.Header.Del(h)
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+	}
+	r, err := w.client.Call(context.Background(), w.site, "cart.add", map[string]int{"quantity": 1}, CallOptions{Guest: "g"})
+	if err != nil || r.StructuredContent.Status != StatusDone {
+		t.Fatalf("the call did not fall back to the sealed session: %+v %v", r, err)
+	}
+	if w.client.signedRoad(w.site) {
+		t.Fatal("the site was not marked back on the sealed road")
+	}
+}
