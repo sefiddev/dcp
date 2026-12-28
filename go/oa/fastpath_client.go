@@ -51,7 +51,8 @@ func (c *Client) hello(ctx context.Context, s *Site, first []byte, out any) (ans
 		params.Early = &sealedPart{Nonce: m.Nonce, Time: m.Time, Body: b64url.EncodeToString(m.Body)}
 	}
 	var res helloResult
-	if err := c.plain(ctx, s, "dcp/hello", params, &res); err != nil {
+	ticket, err := c.plainTicket(ctx, s, "dcp/hello", params, &res)
+	if err != nil {
 		c.dropSite(s.URL) // the document may be old (a key rotated); the next call reads it again
 		return false, err
 	}
@@ -61,16 +62,11 @@ func (c *Client) hello(ctx context.Context, s *Site, first []byte, out any) (ans
 		c.dropSite(s.URL)
 		return false, err
 	}
-	c.mu.Lock()
-	if c.sessions == nil {
-		c.sessions = map[string]*oacrypto.Session{}
-	}
-	c.sessions[s.URL] = sess
-	c.mu.Unlock()
+	c.keepSession(s.URL, sess, ticket)
 	if first == nil || res.Early == nil {
 		return false, nil
 	}
-	body, err := b64url.DecodeString(res.Early.Body)
+	body, err := oacrypto.DecodeB64(res.Early.Body)
 	if err != nil {
 		return false, errors.New("dcp: bad early answer")
 	}

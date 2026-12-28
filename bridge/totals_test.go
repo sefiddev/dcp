@@ -15,7 +15,7 @@ func TestMappedTotals(t *testing.T) {
 		t.Fatalf("ACP totals\n got %s\nwant %s", got, want)
 	}
 	ucp, _ := json.Marshal(mappedTotals(c, false))
-	if string(ucp) != `[{"amount":586000,"type":"subtotal"},{"amount":58600,"type":"discount"},{"amount":50000,"type":"fulfillment"},{"amount":577400,"type":"total"}]` {
+	if string(ucp) != `[{"amount":586000,"type":"subtotal"},{"amount":-58600,"type":"discount"},{"amount":50000,"type":"fulfillment"},{"amount":577400,"type":"total"}]` { // below zero since UCP 2026-04-08
 		t.Fatalf("UCP totals: %s", ucp)
 	}
 	if mappedTotals(&Checkout{Total: 100, Totals: []Total{{Type: "total", Amount: 333}}}, true) != nil {

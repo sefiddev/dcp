@@ -82,3 +82,31 @@ func TestKeyRotation(t *testing.T) {
 
 // resetDoc makes a server build and sign its document again (its keys changed under it, as a restart would).
 func resetDoc(s *Server) { s.once = sync.Once{} }
+
+// downPins is a store of kept keys that cannot be read.
+type downPins struct{ MemoryPins }
+
+func (*downPins) ReadPin(string) (oacrypto.PublicIdentity, bool, error) {
+	return oacrypto.PublicIdentity{}, false, errors.New("the store stands still")
+}
+
+// §3: a key that cannot be read is not a key never seen: while the store of kept keys is away, a business that shows
+// another key is not taken for the one known before (Sefid's seventh audit, finding 17, 2026-12-27)
+func TestAStoreThatStandsStillTrustsNobodyAnew(t *testing.T) {
+	w := newWorld(t, true, true, "preferred")
+	ctx := context.Background()
+	if _, err := w.client.Discover(ctx, w.site.URL); err != nil {
+		t.Fatal(err)
+	}
+	thief, _ := oacrypto.NewIdentity(true)
+	w.srv.Identity, w.srv.SignKID = thief, "s1"
+	w.srv.Doc.Keys = Keys{Sign: []Key{{KID: "s1", Alg: thief.Public().Alg, Pub: thief.Public().Encode()}}}
+	resetDoc(w.srv)
+	w.client.Pins = &downPins{}
+	w.client.mu.Lock()
+	delete(w.client.sites, w.site.URL)
+	w.client.mu.Unlock()
+	if _, err := w.client.Discover(ctx, w.site.URL); !errors.Is(err, ErrPins) {
+		t.Fatalf("another key was taken while the kept ones could not be read: %v", err)
+	}
+}

@@ -12,6 +12,8 @@ final class Client
 {
     /** §4.8: each site's session ticket, when it gave one */
     private $tickets = array();
+    /** the newest issued accepted per site */
+    private $issued = array();
     private $o;
     private $sites = array();
 
@@ -43,9 +45,32 @@ final class Client
         } catch (\Throwable $e) {
             throw new OAError('bad-signature', $pin ? "the party's key changed; confirm it" : $e->getMessage());
         }
+        // §3.3 (2026-12-21): the same checks as the Go and TS clients (bugs 1476, 1477, 1482, 1489)
+        $issued = (string) ($doc['issued'] ?? '');
+        $at = preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/', $issued) ? strtotime($issued) : false;
+        if ($at === false) throw new OAError('open', 'discovery issued is not RFC 3339');
+        if ($at - time() > 600) throw new OAError('open', 'discovery issued is in the future');
+        if (!empty($doc['rotation']) && time() - $at > 30 * 86400) throw new OAError('open', 'a key rotation more than 30 days old');
+        foreach (array($doc['keys']['sign'] ?? array(), $doc['keys']['kem'] ?? array()) as $list) {
+            $kids = array_map(function ($k) { return (string) ($k['kid'] ?? ''); }, $list);
+            if (in_array('', $kids, true) || count(array_unique($kids)) !== count($kids)) throw new OAError('open', 'discovery key ids must be unique and not empty');
+        }
+        if (isset($this->issued[$docURL]) && $at < $this->issued[$docURL]) throw new OAError('open', 'discovery older than one already seen');
+        $this->issued[$docURL] = $at;
         if (empty($doc['endpoint'])) throw new OAError('open', 'the document has no endpoint');
+        // §3.2, §4.0: the endpoint is a URL the business chose: HTTPS, no user in it, and never this machine unless the
+        // document itself came from it (a developer's own store)
+        $ep = parse_url((string) $doc['endpoint']);
+        $epHost = strtolower(trim((string) ($ep['host'] ?? ''), '[]'));
+        $docHost = strtolower(trim((string) parse_url($docURL, PHP_URL_HOST), '[]'));
+        $isLocal = function ($h) { return in_array(rtrim($h, '.'), array('localhost', '127.0.0.1', '::1'), true); };
+        $scheme = strtolower((string) ($ep['scheme'] ?? ''));
+        if ($epHost === '' || isset($ep['user']) || !($scheme === 'https' || ($scheme === 'http' && $isLocal($epHost)))) throw new OAError('open', 'the discovery endpoint is not a safe HTTPS URL');
+        if ($isLocal($epHost) && !$isLocal($docHost)) throw new OAError('open', "a public business's endpoint points to this machine");
         $k = $doc['keys']['sign'][0];
-        if (!$pin) call_user_func($this->o['pinSet'], $docURL, array('alg' => $k['alg'], 'pub' => $k['pub']));
+        // a document the pinned key vouched for (its own key, or a rotation it signed) moves the pin to the new key, so
+        // the old key's retirement does not lock this client out (§3.3, bug 1056)
+        if (!$pin || $pin['alg'] !== $k['alg'] || $pin['pub'] !== $k['pub']) call_user_func($this->o['pinSet'], $docURL, array('alg' => $k['alg'], 'pub' => $k['pub']));
         return $this->sites[$docURL] = $doc;
     }
 
@@ -131,11 +156,16 @@ final class Client
         return $this->openSession($doc, $docURL);
     }
 
-    /** Calls a tool on the party's endpoint over a sealed session; the result array (structuredContent and the rest). */
-    public function call($docURL, $tool, array $args, array $meta = array())
+    /** Calls a tool on the party's endpoint over a sealed session; the result array (structuredContent and the rest).
+     *  $inputs and $state are the second call after an input_required result: the person's answers by the request's
+     *  keys (array('action' => 'accept', 'content' => …)) and the requestState it came with, as Go's Inputs and State. */
+    public function call($docURL, $tool, array $args, array $meta = array(), array $inputs = array(), $state = '')
     {
         $doc = $this->discover($docURL);
-        $body = $this->request('tools/call', array('name' => $tool, 'arguments' => (object) $args, '_meta' => (object) $meta));
+        $params = array('name' => $tool, 'arguments' => (object) $args, '_meta' => (object) $meta);
+        if ($inputs) $params['inputResponses'] = (object) $inputs;
+        if ((string) $state !== '') $params['requestState'] = (string) $state;
+        $body = $this->request('tools/call', $params);
         $path = (string) parse_url($doc['endpoint'], PHP_URL_PATH);
         if (($this->o['road'] ?? '') !== 'sealed' && ($doc['signatures'] ?? '') === Sig::PROFILE) {
             // the standard road (decision 0257): RFC 9421 signed as this party, over TLS, answered in plain JSON

@@ -22,8 +22,10 @@ final class Canon
         $stack = array();
         for ($i = 0; $i < $n; $i++) {
             $c = $json[$i];
-            if ($c === '{') { $stack[] = array(true, true, array()); }
-            elseif ($c === '[') { $stack[] = array(false, false, array()); }
+            if ($c === '{' || $c === '[') {
+                if (count($stack) >= 64) throw new \InvalidArgumentException('dcp: JSON nested deeper than 64'); // bug 972
+                $stack[] = array($c === '{', $c === '{', array());
+            }
             elseif ($c === '}' || $c === ']') { array_pop($stack); }
             elseif ($c === ',') { $t = count($stack) - 1; if ($t >= 0 && $stack[$t][0]) $stack[$t][1] = true; }
             elseif ($c === '"') {

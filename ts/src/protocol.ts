@@ -1,6 +1,7 @@
 // Open Action v1 over MCP 2026-07-28 (spec §3, §5 to §8): discovery, the envelope, identities, the change feed,
 // notices, and a business endpoint as a fetch handler (Request → Response), so it mounts in Hono, Bun.serve or
 // any runtime with the Fetch API. Same wire as the Go SDK's package oa.
+import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { canonicalOf, canonicalWithout, checkJSON } from "./canon.ts";
 import { jwkOf, SIG_PROFILE, SIG_WINDOW_S, signJWS, TYP_IDENTITY, TYP_RECEIPT, verifyJWS, verifyRequest } from "./sig.ts";
@@ -235,10 +236,47 @@ export interface Claims {
   via?: "business" | "messenger";
   /** §9.4: what the person allowed this agent to do at this business; absent allows everything (v1). */
   scope?: string[];
+  /** §4.7.2: the business's own proof of this sign-in, copied from its signin.verify answer. */
+  proof?: string;
+  /** Set by a server with a proofKey: proof is this business's, for this agent and this person (never sent). */
+  proven?: boolean;
   iat: number;
   exp: number;
   aud: string;
   sig?: string;
+}
+
+/** §4.7.2: how long a sign-in proof holds. */
+export const PROOF_LIFE_S = 30 * 24 * 3600;
+
+function proofMAC(key: Uint8Array, agentURL: string, c: Claims, exp: string): string {
+  const parts = ["dcp-proof-1", agentURL, c.sub ?? "", c.phone ?? "", c.email ?? "", exp];
+  const enc = new TextEncoder();
+  const chunks = parts.flatMap((p) => [enc.encode(p), new Uint8Array([0])]);
+  const all = new Uint8Array(chunks.reduce((n, x) => n + x.length, 0));
+  let at = 0;
+  for (const x of chunks) {
+    all.set(x, at);
+    at += x.length;
+  }
+  return Buffer.from(hmac(sha256, key, all)).toString("base64url");
+}
+
+/** §4.7.2: what a business's signin.verify adds to its identity claims as "proof"; it keeps nothing. */
+export function issueProof(key: Uint8Array, agentURL: string, c: Claims, now = Math.floor(Date.now() / 1000)): string {
+  const exp = String(now + PROOF_LIFE_S);
+  return `p1.${exp}.${proofMAC(key, agentURL, c, exp)}`;
+}
+
+/** §4.7.2: whether c.proof is this business's proof for this agent and this person, unexpired. */
+export function checkProof(key: Uint8Array, agentURL: string, c: Claims, now = Math.floor(Date.now() / 1000)): boolean {
+  const p = (c.proof ?? "").split(".");
+  if (key.length === 0 || p.length !== 3 || p[0] !== "p1" || !/^\d+$/.test(p[1]!) || now > Number(p[1])) return false;
+  const want = proofMAC(key, agentURL, c, p[1]!);
+  if (want.length !== p[2]!.length) return false;
+  let d = 0;
+  for (let i = 0; i < want.length; i++) d |= want.charCodeAt(i) ^ p[2]!.charCodeAt(i);
+  return d === 0;
 }
 
 export function verifyClaims(c: Claims, agent: PublicIdentity, aud: string, now = Math.floor(Date.now() / 1000)): Claims {
@@ -278,6 +316,8 @@ export interface ChangesPage {
   changes: Change[];
   cursor: string;
   more: boolean;
+  /** the cursor sent is not one this feed can continue: read again from "" (bugs 1762, 1763, 1765) */
+  reset?: boolean;
 }
 export interface Feed {
   changes(cursor: string, limit: number): Promise<ChangesPage> | ChangesPage;
@@ -287,19 +327,32 @@ export interface Feed {
 export class MemoryFeed implements Feed {
   private seq = 0;
   private byId = new Map<string, Change & { seq: number }>();
+  /** this feed's life: a cursor from an earlier life is reset, never read as this one's */
+  private readonly epoch = Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join("");
+  private cur(seq: number): string {
+    return `${this.epoch}.${seq}`;
+  }
   put(id: string, version: string, op: Change["op"] = "upsert"): string {
     this.seq++;
     this.byId.delete(id); // re-inserted at the end, so the map stays in seq order
     this.byId.set(id, { id, version, op, seq: this.seq });
-    return String(this.seq);
+    return this.cur(this.seq);
   }
   cursor(): string {
-    return String(this.seq);
+    return this.cur(this.seq);
   }
   changes(cursor: string, limit: number): ChangesPage {
-    const after = Number.parseInt(cursor || "0", 10) || 0;
+    let after = 0;
+    if (cursor) {
+      const dot = cursor.indexOf(".");
+      const n = cursor.slice(dot + 1);
+      if (dot < 0 || cursor.slice(0, dot) !== this.epoch || !/^\d{1,15}$/.test(n) || Number(n) > this.seq) {
+        return { changes: [], cursor: "", more: true, reset: true };
+      }
+      after = Number(n);
+    }
     const max = limit > 0 && limit <= 1000 ? limit : 1000;
-    const page: ChangesPage = { changes: [], cursor: String(after), more: false };
+    const page: ChangesPage = { changes: [], cursor: this.cur(after), more: false };
     for (const c of this.byId.values()) {
       if (c.seq <= after) continue;
       if (page.changes.length === max) {
@@ -307,7 +360,7 @@ export class MemoryFeed implements Feed {
         break;
       }
       page.changes.push({ id: c.id, version: c.version, op: c.op });
-      page.cursor = String(c.seq);
+      page.cursor = this.cur(c.seq);
     }
     return page;
   }
@@ -391,6 +444,10 @@ export interface ServerOptions {
   interventions?: string[];
   version?: string;
   identity: Identity;
+  /** §4.7.2: the business's secret for sign-in proofs; every identity is then marked proven or not. */
+  proofKey?: Uint8Array;
+  /** §4.7.2: with proofKey, an identity without this business's proof is answered needs signin. */
+  requireProof?: boolean;
   /** §3.3: for at least 7 days after a key change, the old identity vouches for the new one in the document. */
   previousIdentity?: Identity;
   signKid: string;
@@ -482,7 +539,7 @@ export class OpenActionServer {
    * document already gets 304 and no body (about 0.3 kB in place of 9 kB; the Go SDK does the same). */
   discovery(req?: Request): Response {
     this.docTag ??= docETag(this.docText);
-    const headers = { "content-type": "application/json", "cache-control": "public, max-age=3600", etag: this.docTag };
+    const headers = { "content-type": "application/json", "access-control-allow-origin": "*", "cache-control": "public, max-age=3600", etag: this.docTag };
     if (req && etagMatch(req.headers.get("if-none-match") ?? "", this.docTag)) return new Response(null, { status: 304, headers });
     return new Response(this.docText, { headers });
   }
@@ -494,9 +551,24 @@ export class OpenActionServer {
 
   /** The endpoint: plain JSON-RPC for discovery, the handshake and public tools; sealed for the rest. */
   async fetch(req: Request): Promise<Response> {
+    const origin = req.headers.get("origin");
+    if (!origin || !(this.o.allowOrigins ?? []).includes(origin)) return this.fetchInner(req);
+    // an allowed browser origin can read the answer and send DCP's own headers (CORS, bugs 152 and 153)
+    const cors: Record<string, string> = { "access-control-allow-origin": origin, vary: "Origin", "access-control-expose-headers": "OA-Session, OA-Nonce, OA-Time, OA-Ticket, OA-Tickets" };
+    if (req.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: { ...cors, "access-control-allow-methods": "POST", "access-control-allow-headers": "Content-Type, MCP-Protocol-Version, Mcp-Method, Mcp-Name, OA-Session, OA-Nonce, OA-Time, OA-Ticket, Signature, Signature-Input, Signature-Agent", "access-control-max-age": "600" } });
+    }
+    const res = await this.fetchInner(req);
+    const h = new Headers(res.headers);
+    for (const [k, v] of Object.entries(cors)) h.set(k, v);
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+  }
+
+  private async fetchInner(req: Request): Promise<Response> {
     if (req.method !== "POST") return new Response("POST only", { status: 405, headers: { allow: "POST" } });
-    const buf = new Uint8Array(await req.arrayBuffer());
-    if (buf.length > MAX_BODY) return new Response("too large", { status: 413 });
+    // the size is checked while reading, so a stranger cannot make it hold more than MAX_BODY (bug 4665)
+    const buf = await readCapped(req, MAX_BODY);
+    if (!buf) return new Response("too large", { status: 413 });
     const path = new URL(req.url).pathname;
     const origin = req.headers.get("origin");
     if (origin && !(this.o.allowOrigins ?? []).includes(origin)) return new Response("origin not allowed", { status: 403 });
@@ -509,16 +581,19 @@ export class OpenActionServer {
         this.log("warn", "open action: signature refused", { err: String(e) });
         return json(rpcErr(null, Code.refused, "signature refused"), 401);
       }
-      const text = new TextDecoder().decode(buf);
+      const text = strictText(buf);
       // a write is refused the second time its signature is seen; a read is answered again
       if (!this.readOnly(text) && (await this.o.replay.seen(signer, sigId, SIG_WINDOW_S))) return json(rpcErr(null, Code.refused, "signature already used"), 401);
       return json(await this.handle(text, true, signer, req.headers.get("mcp-protocol-version") ?? "", path));
     }
     if (req.headers.get("content-type") !== SEALED_TYPE) {
-      const text = new TextDecoder().decode(buf);
+      const text = strictText(buf);
       try {
         const probe = JSON.parse(text);
         if (probe && probe.id === undefined && typeof probe.method === "string" && probe.method.startsWith("notifications/")) return new Response(null, { status: 202 });
+        // the routing header must name the body's method (bug 2765)
+        const hm = req.headers.get("mcp-method");
+        if (hm && probe && hm !== probe.method) return json(rpcErr(probe.id ?? null, Code.headerMismatch, "Mcp-Method does not match the body"), 400);
       } catch {
         /* the handler answers the parse error */
       }
@@ -548,7 +623,7 @@ export class OpenActionServer {
     let plain: string;
     try {
       const nonce = req.headers.get("oa-nonce") ?? "";
-      plain = await sess.open("POST", path, { session: sid, nonce, time: Number(req.headers.get("oa-time")), body: buf }, null);
+      plain = await sess.open("POST", path, { session: sid, nonce, time: Number(req.headers.get("oa-time")), body: new Uint8Array(buf) }, null);
       // §4.5: a message that changes anything is refused the second time its nonce is seen; one that only reads is
       // answered again (its answer is sealed to the agent; a replay changes nothing), so a store's reads keep no memory
       if (!this.readOnly(plain) && (await this.o.replay.seen(sid, nonce, REPLAY_WINDOW_S))) throw new OAError("replay", "message seen before");
@@ -647,7 +722,9 @@ export class OpenActionServer {
   async agentCan(agent: string, what: string): Promise<boolean> {
     if (!agent) return false;
     const a = await this.o.agents(agent);
-    return !!a?.interventions?.includes(what);
+    if (!a) return false;
+    if (a.interventions === undefined || a.interventions === null) return what === "continue"; // §3.4: no list is v1, continue only
+    return a.interventions.includes(what);
   }
 
   async sealQuote(q: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -775,11 +852,17 @@ export class OpenActionServer {
         }
       }
     }
+    if (call.identity && this.o.proofKey?.length) {
+      call.identity = { ...call.identity, proven: checkProof(this.o.proofKey, agent, call.identity) };
+      if (this.o.requireProof && !call.identity.proven) return ok(id, answer(needs("signin", "Sign in at this business first.")));
+    }
     if (t.meta.signin === "yes" && !call.identity) return ok(id, answer(needs("signin", "Sign in first.")));
     if (t.meta.maxAge && call.identity && Math.floor(Date.now() / 1000) - call.identity.iat > t.meta.maxAge) {
       return ok(id, answer(needs("signin", "Sign in again for this step.", { maxAge: t.meta.maxAge })));
     }
-    if (t.meta.scope && call.identity?.scope?.length && !call.identity.scope.includes(t.meta.scope)) {
+    // absent scope allows every step (v1); a present one, even empty, limits; one that is not a list allows nothing (bug 1638)
+    const sc = call.identity ? (call.identity as { scope?: unknown }).scope : undefined;
+    if (t.meta.scope && sc !== undefined && sc !== null && !(Array.isArray(sc) && sc.includes(t.meta.scope))) {
       // §9.4: the person let this agent do less than this; the agent asks them, never widens the scope itself
       return ok(id, answer(needs("scope", "The person has not allowed this step for this agent.", { scope: t.meta.scope })));
     }
@@ -794,13 +877,14 @@ export class OpenActionServer {
     };
     let res: CallResult;
     const key = idempotencyKey(meta);
+    if (key === "\0") return rpcErr(id, Code.invalidParams, "an idempotency key is at most 128 bytes");
     // §13.2: a call that places an order, makes a payment link or changes an address is taken only with a key
     if (!key && t.meta.key === "required" && sealed && this.full) return rpcErr(id, Code.idempotencyRequired, "this tool is called only with an idempotency key");
     let replayed = false;
     try {
       if (key && sealed && this.full) {
         // the same key is the same call: it runs once, and a retry gets the first answer (§13.2)
-        const kept = await keyedOnce(this.o.kept ?? this.memKept, agent + "\0" + key, argsHash(t.name, call.args), run, (e) => this.log("error", "open action: idempotency store", { err: String(e) }));
+        const kept = await keyedOnce(this.o.kept ?? this.memKept, agent + "\0" + key, argsHash(t.name, call.args, call.identity), run, (e) => this.log("error", "open action: idempotency store", { err: String(e) }));
         if (kept === "conflict") return rpcErr(id, Code.idempotencyConflict, "this idempotency key was used with another request");
         if (kept === "busy") res = answer(refused("busy", "The same request is still running; try again in a moment.", { retryAfter: 2 }));
         else {
@@ -890,7 +974,8 @@ export class OpenActionServer {
       const r = JSON.parse(plain) as { method?: string; params?: { name?: string; _meta?: Record<string, unknown> } };
       if (r.method !== "tools/call") return false;
       const t = this.tools.get(String(r.params?.name ?? ""));
-      return !!t && (!!t.meta.read || !!idempotencyKey(r.params?._meta ?? {}));
+      const k = idempotencyKey(r.params?._meta ?? {});
+      return !!t && (!!t.meta.read || (!!k && k !== "\0"));
     } catch {
       return false;
     }
@@ -902,21 +987,28 @@ export class OpenActionServer {
     if (!Array.isArray(steps) || steps.length === 0 || steps.length > MAX_PIPELINE) return rpcErr(id, Code.invalidParams, "bad dcp/pipeline");
     const meta = (p._meta ?? {}) as Record<string, unknown>;
     const baseKey = idempotencyKey(meta);
+    if (baseKey === "\0") return rpcErr(id, Code.invalidParams, "an idempotency key is at most 128 bytes");
     const data = new Map<string, unknown>();
     const out: { id: string; result?: unknown; error?: unknown }[] = [];
+    // every step is checked before any runs (bugs 3410, 3417, 3418, 3429)
+    const seen = new Set<string>();
     for (const st of steps) {
-      if (!st.id || !st.name) return rpcErr(id, Code.invalidParams, "a step needs an id and a name");
-      if (data.has(st.id)) return rpcErr(id, Code.invalidParams, "step ids must differ");
+      if (typeof st?.id !== "string" || typeof st.name !== "string" || !st.id || !st.name) return rpcErr(id, Code.invalidParams, "a step needs an id and a name");
+      if (seen.has(st.id)) return rpcErr(id, Code.invalidParams, "step ids must differ");
+      seen.add(st.id);
+    }
+    for (const st of steps as { id: string; name: string; arguments?: unknown }[]) {
       let args: unknown = st.arguments ?? {};
       try {
-        args = resolveFrom(structuredClone(args), data);
+        args = data.size ? resolveFrom(structuredClone(args), data) : args;
       } catch (e) {
         out.push({ id: st.id, error: { code: Code.invalidParams, message: String((e as Error).message) } });
         break;
       }
       const m: Record<string, unknown> = { ...meta };
       // each step is kept under its own key, so a retried pipeline runs nothing twice
-      if (baseKey) m[META_IDEMPOTENCY] = baseKey + ":" + st.id;
+      // a hash, so "a:b"+"c" and "a"+"b:c" never meet and the key stays short (bugs 3408, 3426, 3427)
+      if (baseKey) m[META_IDEMPOTENCY] = b64(sha256(new TextEncoder().encode(baseKey + "\0" + st.id)));
       const resp = await this.call(id, { name: st.name, arguments: args, _meta: m }, true, agent);
       if (resp.error) {
         out.push({ id: st.id, error: resp.error });
@@ -1005,11 +1097,22 @@ export function etagMatch(header: string, tag: string): boolean {
 
 function idempotencyKey(meta: Record<string, unknown>): string {
   const k = meta[META_IDEMPOTENCY];
-  return typeof k === "string" && k.length <= 128 ? k : "";
+  if (typeof k !== "string") return "";
+  // bytes, as Go and PHP count them (bugs 2276, 2449); too long is refused, never quietly unkeyed (bug 2275)
+  return new TextEncoder().encode(k).length <= 128 ? k : "\0";
 }
 
-function argsHash(name: string, args: unknown): string {
-  return b64(sha256(new TextEncoder().encode(name + "\0" + canonicalOf(args ?? {}))));
+/** A repeated key is compared without "attribution": a retry may add, drop or correct it (§9.3, bug 283). */
+function argsHash(name: string, args: unknown, person?: { sub?: string; phone?: string; email?: string } | null): string {
+  let a = args ?? {};
+  if (a && typeof a === "object" && !Array.isArray(a) && "attribution" in a) {
+    const { attribution: _drop, ...rest } = a as Record<string, unknown>;
+    a = rest;
+  }
+  // the person is part of the call: one key for two people is a conflict (bug 2278)
+  // told by who they are, not by the identity's bytes: a retry signs a new one, or sends a reference
+  const who = person ? "\0" + JSON.stringify([person.sub ?? "", person.phone ?? "", person.email ?? ""]) : "";
+  return b64(sha256(new TextEncoder().encode(name + "\0" + canonicalOf(a) + who)));
 }
 
 /** The canonical JSON a receipt signs (§13.4): who asked, the host, the tool, the arguments, the answer, the time. */
@@ -1070,7 +1173,9 @@ async function keyedOnce(kept: Kept, key: string, hash: string, run: () => Promi
         await Promise.resolve(kept.drop(key)).catch(() => undefined);
         throw e;
       }
-      await Promise.resolve(kept.put(key, hash, JSON.stringify(res), IDEMPOTENCY_LIFE_S)).catch(log);
+      // a form asking for missing input is not the call's answer: the retry with the person's answer must run
+      if (res.resultType === "input_required") await Promise.resolve(kept.drop(key)).catch(log);
+      else await Promise.resolve(kept.put(key, hash, JSON.stringify(res), IDEMPOTENCY_LIFE_S)).catch(log);
       return { res, replayed: false };
     }
     const deadline = Date.now() + 3000;
@@ -1102,10 +1207,46 @@ function pointer(v: unknown, path: string): { found: boolean; value?: unknown } 
       const i = Number(tok);
       if (!/^\d+$/.test(tok) || i >= v.length) return { found: false };
       v = v[i];
-    } else if (v && typeof v === "object" && tok in (v as Record<string, unknown>)) v = (v as Record<string, unknown>)[tok];
+    } else if (v && typeof v === "object" && Object.hasOwn(v, tok)) v = (v as Record<string, unknown>)[tok]; // own only (bug 3422)
     else return { found: false };
   }
   return { found: true, value: v };
+}
+
+/** UTF-8 exactly as sent: bytes that are not UTF-8, or a BOM, become text JSON refuses, never U+FFFD (bugs 4688, 4689). */
+function strictText(b: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+  } catch {
+    return "\u0000";
+  }
+}
+
+/** Reads a request body, or null once it passes max bytes. */
+async function readCapped(req: Request, max: number): Promise<Uint8Array | null> {
+  const declared = Number(req.headers.get("content-length") ?? "0");
+  if (declared > max) return null;
+  if (!req.body) return new Uint8Array(0);
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  const reader = req.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
 }
 
 /** Replaces every {"$from", "path"} by the value it names in an earlier step's data. */
@@ -1120,7 +1261,8 @@ function resolveFrom(v: unknown, data: Map<string, unknown>): unknown {
       if (!got.found) throw new Error(`dcp: nothing at ${JSON.stringify(o.path)} in step ${JSON.stringify(o.$from)}`);
       return got.value;
     }
-    for (const k of keys) o[k] = resolveFrom(o[k], data);
+    // defineProperty: a "__proto__" key stays a plain key and never changes the object's prototype (bugs 3415, 4712)
+    for (const k of keys) Object.defineProperty(o, k, { value: resolveFrom(o[k], data), enumerable: true, writable: true, configurable: true });
   }
   return v;
 }

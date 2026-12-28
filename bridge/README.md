@@ -1,5 +1,19 @@
 # DCP bridge
 
+**Any language in, every language out (2026-12-27).** A store may speak DCP, UCP (REST or MCP), ACP or plain MCP; the bridge reads it in its own language and answers agents in DCP, UCP, ACP, MCP and A2A. `Find` asks a site which language it speaks; `Found.Reader` gives the `Source` to read it with:
+
+```go
+f, _ := bridge.Find(ctx, oa.SafeHTTPClient(10*time.Second), "https://shop.example/")
+b := &bridge.Bridge{Store: "https://shop.example/", Base: "https://you.example/bridge/shop.example",
+	Source:   f.Reader(oa.SafeHTTPClient(10*time.Second), "https://you.example/agent/{version}.json", "https://shop.example/", ""),
+	Business: business, // an *oa.Server with your keys: the DCP face
+}
+```
+
+- `AgentProfile(version)` is the paper a UCP store asks for before it answers; publish one for each version at the address given to `Reader`.
+- ACP is a private door: its reader needs the store's key and product feed (`ACP{Base, Token, Feed}`).
+- The bridge never pays. A checkout ends on the store's own page.
+
 A DCP store also answers agents that speak **UCP** (REST, 2026-08-25), **ACP** (2026-04-17) or **plain MCP**, without writing a line for them. The bridge is a DCP agent towards the store (its own identity, which the store pins like any agent) and a UCP, ACP and MCP server towards the outside agent.
 
 ```go
@@ -29,10 +43,22 @@ http.Handle("/bridge/shop.example/", http.StripPrefix("/bridge/shop.example", b.
 
 **One code.** The buyer stays signed in on the checkout after the code (`Verify`, then `Place`): an address the store refuses shows the store's words under the field it names, and the next try needs no new code. A refusal says why when the store names it in `data.error`: `not_allowed`, `expired_code`, `too_many_tries`, `bad_code`; for sending, `cooldown`, `daily_limit`, `bad_phone`. Each has its own line on the page.
 
-**Two store shapes.** DCP's commerce profile (spec §9: `money@1`, `product@1`, `order@1` with a pay link) and `io.github.sefiddev/sefid-store`, which the stores connected to Sefid declare (plain prices with the currency on the cart, `{"products": [...]}`, an address in `{"fields"}`, `{"orderId", "payUrl"}`, sign-in by phone). A variant is `productId:variantId` on the UCP face. Tried on a real store, Ketab-e Jam, on 2026-12-11: 11 of 11 steps (`apps/core/cmd/bridgeprobe`; no sign-in code sent, no order made).
+**Two store shapes.** DCP's commerce profile (spec §9: `money@1`, `product@1`, `order@1` with a pay link) and `io.github.sefiddev/sefid-store`, which the stores connected to Sefid declare (plain prices with the currency on the cart, `{"products": [...]}`, an address in `{"fields"}`, `{"orderId", "payUrl"}`, sign-in by phone). A variant is `productId:variantId` on the UCP face. Tried on a real store, an online bookshop, on 2026-12-11: 11 of 11 steps (`apps/core/cmd/bridgeprobe`; no sign-in code sent, no order made).
 
 **Limits:** 64 kB a request; `Idempotency-Key` honoured for a day (another body with the same key is 409); 3 sign-in codes a checkout and 5 an hour for one email or phone; checkouts kept a day (`Sessions`, memory by default).
 
 **Security, said plainly:** the outside agent gets its own protocol's protection, not DCP's, because the bridge is the TLS end of that side and reads what it carries. The road from the bridge to the store is DCP's signed road (RFC 9421 over TLS, spec §4.0), or the sealed one for a store that has not moved yet. Run the bridge only for stores that asked for it: it fetches no address but the store's own.
 
 Tests: `go test -race ./...` (a DCP store in memory; UCP, ACP and MCP journeys to the pay link, the page in Persian, the limits, the address form and every refusal of a code).
+
+## Every door it opens (2026-12-21)
+
+The handler answers without its own sign-in on all of these, so put them all behind the same review, WAF and rate
+limits: `/` (index), `/.well-known/ucp`, `/ucp/mcp`, `/.well-known/agent-card.json`, `/a2a`, `/ucp/v1/...`, `/mcp`
+and `/continue/{id}`. Only the ACP routes (`/checkout_sessions...`, `/.well-known/acp.json`) need `ACPToken`, and they
+are off while it is empty or only spaces. JSON writes need `Content-Type: application/json` (415 otherwise).
+
+- **State is in this process:** idempotency answers, code limits and A2A contexts live in memory. Run one instance per
+  store, or give every instance the same `Sessions` and accept that the hourly code limit counts per instance.
+- **Checkouts belong to one store:** a checkout remembers `Store`; a bridge for another store does not find it.
+- **Polling:** `Get` asks the store about an order at most once per `PollEvery` (5 seconds by default).

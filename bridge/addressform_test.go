@@ -70,8 +70,8 @@ func TestFit(t *testing.T) {
 	}
 }
 
-// A store that publishes its address form and names its «no» to a code, the way Ketab-e Jam answers since
-// 2026-12-12. Before: every refusal of signin.verify read «کد درست نبود» (Soroush's real test: his number is the
+// A store that publishes its address form and names its «no» to a code, the way an online bookshop answers since
+// 2026-12-12. Before: every refusal of signin.verify read «کد درست نبود» (a real test: the number is the
 // shop's team account, refused after a right code, then «expired» on the next try), and the city was a typed box.
 func TestStoreFormAndReasons(t *testing.T) {
 	var mu sync.Mutex
@@ -95,7 +95,7 @@ func TestStoreFormAndReasons(t *testing.T) {
 	}
 	args := func(c *oa.Call) map[string]any { m := map[string]any{}; _ = json.Unmarshal(c.Args, &m); return m }
 	done := func(v any) (*oa.CallResult, error) { return oa.Answer(oa.Done("", v)), nil }
-	// Ketab-e Jam's refusal: status refused, its own key and words in the data
+	// the bookshop's refusal: status refused, its own key and words in the data
 	no := func(key, text string) (*oa.CallResult, error) {
 		e := oa.Refused("refused", text)
 		e.Data, _ = json.Marshal(map[string]any{"error": key, "message": text})

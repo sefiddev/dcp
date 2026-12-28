@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -33,19 +34,18 @@ func SafeHTTPClient(timeout time.Duration) *http.Client {
 			if err != nil {
 				return nil, err
 			}
-			local := isLocalName(host)
-			conn, err := d.DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			if !local {
-				ap, err := netip.ParseAddrPort(conn.RemoteAddr().String())
-				if err != nil || SpecialAddr(ap.Addr()) {
-					conn.Close()
-					return nil, fmt.Errorf("%w: %s resolves to a special-use address", ErrUnsafeURL, host)
+			dd := *d
+			if !isLocalName(host) {
+				// checked before the connection is made, so not even a SYN reaches an inner address (bug 2083)
+				dd.Control = func(_, address string, _ syscall.RawConn) error {
+					ap, err := netip.ParseAddrPort(address)
+					if err != nil || SpecialAddr(ap.Addr()) {
+						return fmt.Errorf("%w: %s resolves to a special-use address", ErrUnsafeURL, host)
+					}
+					return nil
 				}
 			}
-			return conn, nil
+			return dd.DialContext(ctx, network, addr)
 		},
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Second,
@@ -72,6 +72,23 @@ func CheckFetchURL(raw string) error {
 		return nil
 	}
 	return ErrUnsafeURL
+}
+
+// CheckDeliveryURL refuses an address a business must not send news to (spec §15.4). It is stricter than CheckFetchURL:
+// the address came from a stranger who asked to be told, so https only, no name of this machine, no port tricks with a
+// literal special-use address. SafeHTTPClient then checks the resolved address again on the connection itself.
+func CheckDeliveryURL(raw string) error {
+	if err := CheckFetchURL(raw); err != nil {
+		return err
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || isLocalName(u.Hostname()) || u.Fragment != "" {
+		return ErrUnsafeURL
+	}
+	if a, err := netip.ParseAddr(strings.Trim(u.Hostname(), "[]")); err == nil && SpecialAddr(a) {
+		return ErrUnsafeURL
+	}
+	return nil
 }
 
 func isLocalName(h string) bool {

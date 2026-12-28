@@ -1,0 +1,192 @@
+{
+ "jsonrpc": "2.0",
+ "id": 1,
+ "result": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{}"
+   }
+  ],
+  "structuredContent": {
+   "ucp": {
+    "version": "2026-04-08",
+    "status": "success"
+   },
+   "products": [
+    {
+     "id": "gid://shopify/Product/8285871112320",
+     "title": "Kith Williams III Hoodie - Black",
+     "description": {
+      "html": "400 GSM cotton fleece Ribbed V-neckline, side panels, sleeve"
+     },
+     "url": "https://kith.com/products/khm034166-001",
+     "handle": "khm034166-001",
+     "price_range": {
+      "min": {
+       "amount": 16500,
+       "currency": "USD"
+      },
+      "max": {
+       "amount": 16500,
+       "currency": "USD"
+      }
+     },
+     "list_price_range": {
+      "min": {
+       "amount": 0,
+       "currency": "USD"
+      },
+      "max": {
+       "amount": 0,
+       "currency": "USD"
+      }
+     },
+     "variants": [
+      {
+       "id": "gid://shopify/ProductVariant/45135932948608",
+       "sku": "2000227280",
+       "title": "XS",
+       "description": {
+        "html": "400 GSM cotton fleece Ribbed V-neckline, side panels, sleeve"
+       },
+       "price": {
+        "amount": 16500,
+        "currency": "USD"
+       },
+       "availability": {
+        "available": true
+       },
+       "options": [
+        {
+         "name": "Size",
+         "label": "XS"
+        }
+       ],
+       "media": [
+        {
+         "type": "image",
+         "url": "https://cdn.shopify.com/s/files/1/0094/2252/files/KHM034166-001_P_16145153_Front-thumbnail-2000.jpg?v=1774978762",
+         "alt_text": "Kith Williams III Hoodie in black, front view, pullover hoodie with white Kith script logo"
+        }
+       ],
+       "requires": {
+        "shipping": true
+       },
+       "checkout_url": "https://kithnyc.myshopify.com/cart/45135932948608:1"
+      },
+      {
+       "id": "gid://shopify/ProductVariant/45135932981376",
+       "sku": "2000227281",
+       "title": "S",
+       "description": {
+        "html": "400 GSM cotton fleece Ribbed V-neckline, side panels, sleeve"
+       },
+       "price": {
+        "amount": 16500,
+        "currency": "USD"
+       },
+       "availability": {
+        "available": true
+       },
+       "options": [
+        {
+         "name": "Size",
+         "label": "S"
+        }
+       ],
+       "media": [
+        {
+         "type": "image",
+         "url": "https://cdn.shopify.com/s/files/1/0094/2252/files/KHM034166-001_P_16145153_Front-thumbnail-2000.jpg?v=1774978762",
+         "alt_text": "Kith Williams III Hoodie in black, front view, pullover hoodie with white Kith script logo"
+        }
+       ],
+       "requires": {
+        "shipping": true
+       },
+       "checkout_url": "https://kithnyc.myshopify.com/cart/45135932981376:1"
+      },
+      {
+       "id": "gid://shopify/ProductVariant/45135933014144",
+       "sku": "2000227282",
+       "title": "M",
+       "description": {
+        "html": "400 GSM cotton fleece Ribbed V-neckline, side panels, sleeve"
+       },
+       "price": {
+        "amount": 16500,
+        "currency": "USD"
+       },
+       "availability": {
+        "available": true
+       },
+       "options": [
+        {
+         "name": "Size",
+         "label": "M"
+        }
+       ],
+       "media": [
+        {
+         "type": "image",
+         "url": "https://cdn.shopify.com/s/files/1/0094/2252/files/KHM034166-001_P_16145153_Front-thumbnail-2000.jpg?v=1774978762",
+         "alt_text": "Kith Williams III Hoodie in black, front view, pullover hoodie with white Kith script logo"
+        }
+       ],
+       "requires": {
+        "shipping": true
+       },
+       "checkout_url": "https://kithnyc.myshopify.com/cart/45135933014144:1"
+      }
+     ],
+     "options": [
+      {
+       "name": "Size",
+       "values": [
+        {
+         "label": "XS"
+        },
+        {
+         "label": "S"
+        },
+        {
+         "label": "M"
+        },
+        {
+         "label": "L"
+        },
+        {
+         "label": "XL"
+        },
+        {
+         "label": "XXL"
+        }
+       ]
+      }
+     ],
+     "media": [
+      {
+       "type": "image",
+       "url": "https://cdn.shopify.com/s/files/1/0094/2252/files/KHM034166-001_P_16145153_Front-thumbnail-2000.jpg?v=1774978762",
+       "alt_text": "Kith Williams III Hoodie in black, front view, pullover hoodie with white Kith script logo"
+      }
+     ],
+     "categories": [
+      {
+       "value": "gid://shopify/TaxonomyCategory/aa-1-13-13",
+       "taxonomy": "shopify"
+      }
+     ],
+     "gift_card": false
+    }
+   ],
+   "pagination": {
+    "has_next_page": true,
+    "cursor": "eyJncmFwaHFsX2N1cnNvciI6ImV5SndZV2RsSWpveUxDSnNZWE4wWDJsa0lqbzRNamcxT0RjeE1URXlNekl3TENKeVpYWmxjbk5sSWpwMGNuVmxMQ0p2Wm1aelpYUWlPakI5IiwicGFnZSI6Mn0="
+   },
+   "messages": []
+  },
+  "isError": false
+ }
+}

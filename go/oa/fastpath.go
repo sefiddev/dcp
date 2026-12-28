@@ -1,6 +1,7 @@
 package oa
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -158,9 +159,17 @@ func (s *Server) keyedOnce(ctx context.Context, key string, hash [32]byte, run f
 		}
 		if claimed {
 			res, err := run()
+			// what the run did is recorded even if the agent has gone (bug 2455)
+			ctx := context.WithoutCancel(ctx)
 			if err != nil {
 				_ = kept.Drop(ctx, key)
 				return nil, keyedRan, err
+			}
+			if res != nil && res.ResultType == "input_required" {
+				// a form asking for missing input is not the call's answer: the retry with the person's answer
+				// (inputResponses) must run, so nothing is kept for this key
+				_ = kept.Drop(ctx, key)
+				return res, keyedRan, nil
 			}
 			if b, merr := json.Marshal(res); merr == nil {
 				if perr := kept.Put(ctx, key, hash, b, IdempotencyLife); perr != nil {
@@ -208,7 +217,7 @@ func idempotencyKey(meta map[string]json.RawMessage) string {
 		_ = json.Unmarshal(m, &key)
 	}
 	if len(key) > 128 {
-		return ""
+		return "\x00" // too long: never quietly unkeyed; the call refuses it (bug 2275)
 	}
 	return key
 }
@@ -325,6 +334,20 @@ func pointer(v any, path string) (any, bool) {
 }
 
 // resolve replaces every {"$from","path"} in v by the value it names in an earlier step's data.
+// decodeNumbers decodes JSON keeping numbers as written (json.Number), so 2^53 and up survive a pipeline.
+func decodeNumbers(b []byte) (any, error) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var v any
+	if err := d.Decode(&v); err != nil {
+		return nil, err
+	}
+	if d.More() {
+		return nil, errors.New("trailing data")
+	}
+	return v, nil
+}
+
 func resolve(v any, data map[string]any) (any, error) {
 	switch x := v.(type) {
 	case map[string]any:
@@ -368,17 +391,25 @@ func (s *Server) pipeline(ctx context.Context, req Request, agent string) *Respo
 	out := PipelineResult{ResultType: ResultComplete}
 	data := map[string]any{}
 	baseKey := idempotencyKey(p.Meta)
+	if baseKey == "\x00" {
+		return rpcErr(req.ID, CodeInvalidParams, "an idempotency key is at most 128 bytes")
+	}
+	// every step is checked before any runs: a bad step never leaves the ones before it done (bugs 3410, 3417)
+	seen := map[string]bool{}
 	for _, st := range p.Steps {
 		if st.ID == "" || st.Name == "" {
 			return rpcErr(req.ID, CodeInvalidParams, "a step needs an id and a name")
 		}
-		if _, twice := data[st.ID]; twice {
+		if seen[st.ID] {
 			return rpcErr(req.ID, CodeInvalidParams, "step ids must differ")
 		}
+		seen[st.ID] = true
+	}
+	for _, st := range p.Steps {
 		args := st.Arguments
 		if len(args) > 0 {
-			var v any
-			if err := json.Unmarshal(args, &v); err != nil {
+			v, err := decodeNumbers(args) // big ids and amounts pass through exactly (bug 2071)
+			if err != nil {
 				return rpcErr(req.ID, CodeInvalidParams, "bad arguments in step "+st.ID)
 			}
 			r, err := resolve(v, data)
@@ -393,7 +424,9 @@ func (s *Server) pipeline(ctx context.Context, req Request, agent string) *Respo
 			meta[k] = v
 		}
 		if baseKey != "" { // each step is kept under its own key, so a retried pipeline runs nothing twice
-			meta[MetaIdempotency] = raw(baseKey + ":" + st.ID)
+			// a hash, so "a:b"+"c" and "a"+"b:c" never meet and a long key stays within 128 (bugs 3408, 3426)
+			sum := sha256.Sum256([]byte(baseKey + "\x00" + st.ID))
+			meta[MetaIdempotency] = raw(b64url.EncodeToString(sum[:]))
 		}
 		cp, _ := json.Marshal(CallParams{Name: st.Name, Arguments: args, Meta: meta})
 		resp := s.call(ctx, Request{JSONRPC: "2.0", ID: req.ID, Method: "tools/call", Params: cp}, true, agent)
@@ -411,7 +444,7 @@ func (s *Server) pipeline(ctx context.Context, req Request, agent string) *Respo
 		}
 		var d any
 		if len(res.StructuredContent.Data) > 0 {
-			_ = json.Unmarshal(res.StructuredContent.Data, &d)
+			d, _ = decodeNumbers(res.StructuredContent.Data)
 		}
 		data[st.ID] = d
 	}
@@ -617,7 +650,7 @@ func (s *Server) hello(ctx context.Context, req Request) *Response {
 	out := helloResult{Answer: ans}
 	if p.Early != nil {
 		path, _ := ctx.Value(pathKey{}).(string)
-		body, err := b64url.DecodeString(p.Early.Body)
+		body, err := oacrypto.DecodeB64(p.Early.Body)
 		if err != nil {
 			return rpcErr(req.ID, CodeInvalidParams, "bad early")
 		}
@@ -657,9 +690,32 @@ func (s *Server) earlyAllowed(plain []byte) bool {
 	if !found {
 		return false
 	}
-	return t.Meta.Read || idempotencyKey(p.Meta) != ""
+	k := idempotencyKey(p.Meta)
+	return t.Meta.Read || (k != "" && k != "\x00")
 }
 
+// argsHash is what a repeated key is compared on: the tool and its arguments, without "attribution", which a retry
+// may add, drop or correct and still be the same order (§9.3, bug 283; the first one sent stays the order's).
 func argsHash(name string, args json.RawMessage) [32]byte {
+	if t := bytes.TrimSpace(args); len(t) == 0 || string(t) == "null" {
+		args = json.RawMessage("{}") // no arguments, null and {} are one call, as in the TypeScript SDK (bug 236)
+	}
+	if bytes.Contains(args, []byte(`"attribution"`)) {
+		// with or without it, one form: the object's other keys, sorted and compact
+		var m map[string]json.RawMessage
+		if json.Unmarshal(args, &m) == nil {
+			delete(m, "attribution")
+			if b, err := json.Marshal(m); err == nil {
+				args = b
+			}
+		}
+	} else if t := bytes.TrimSpace(args); len(t) > 0 && t[0] == '{' {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(args, &m) == nil {
+			if b, err := json.Marshal(m); err == nil {
+				args = b
+			}
+		}
+	}
 	return sha256.Sum256(append(append([]byte(name), 0), args...))
 }

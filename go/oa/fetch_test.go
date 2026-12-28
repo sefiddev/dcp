@@ -17,7 +17,7 @@ func TestFetchSafety(t *testing.T) {
 			t.Errorf("%s must be special-use", a)
 		}
 	}
-	for _, a := range []string{"85.198.11.85", "1.1.1.1", "2606:4700:4700::1111"} {
+	for _, a := range []string{"8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"} {
 		if SpecialAddr(netip.MustParseAddr(a)) {
 			t.Errorf("%s is a public address", a)
 		}

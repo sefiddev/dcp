@@ -8,7 +8,8 @@ import { isIP } from "node:net";
 
 export const MAX_DOCUMENT = 256 * 1024;
 
-function local(h: string): boolean {
+/** The local machine's own names (a developer's own store over plain http). */
+export function local(h: string): boolean {
   const x = h.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
   return x === "localhost" || x === "127.0.0.1" || x === "::1";
 }
@@ -21,6 +22,19 @@ function v4(a: string): number[] | null {
 /** An address no fetched URL may reach (RFC 6890). */
 export function specialAddress(addr: string): boolean {
   let a = addr.toLowerCase();
+  if (isIP(a) === 6) {
+    // one spelling for every IPv6 form, so 0:0:0:0:0:ffff:7f00:1 is the same 127.0.0.1 (bug 4300)
+    try {
+      a = new URL(`http://[${a}]/`).hostname.slice(1, -1);
+    } catch {
+      return true;
+    }
+    const m = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(a);
+    if (m) {
+      const hi = parseInt(m[1]!, 16), lo = parseInt(m[2]!, 16);
+      a = `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+    }
+  }
   if (a.startsWith("::ffff:")) a = a.slice(7);
   const p = v4(a);
   if (p) {
@@ -48,7 +62,9 @@ export async function checkFetchURL(raw: string): Promise<URL> {
 /** A §3.2 fetch: checked URL, no redirect, a timeout, and the body read up to MAX_DOCUMENT bytes. */
 export async function safeFetch(f: typeof fetch, raw: string, init: RequestInit = {}, timeoutMs = 10_000): Promise<{ status: number; ok: boolean; headers: Headers; text: string }> {
   await checkFetchURL(raw);
-  const r = await f(raw, { ...init, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+  // the caller's own cancel still works beside the timeout (bugs 4716, 4717)
+  const signal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+  const r = await f(raw, { ...init, redirect: "manual", signal });
   if (r.status >= 300 && r.status < 400 && r.status !== 304) throw new Error("dcp: refused to follow a redirect (§3.2)");
   const reader = r.body?.getReader();
   const chunks: Uint8Array[] = [];

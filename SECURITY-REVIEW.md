@@ -2,6 +2,8 @@
 
 > **2026-12-12 (decision 0257):** DCP moved to standard security: TLS 1.3 with hybrid X25519MLKEM768, RFC 9421 HTTP Message Signatures (Ed25519) through maintained libraries, JWKs and JWS (spec §4.0). There is no DCP cryptography left to review on that road. What remains worth a look: the PHP SDK's own RFC 9421 signature base for DCP's fixed profile (`php/src/Sig.php`, tested against RFC 9421 B.2.6 and RFC 8037 A.4 in `php/tests/sig.php`), and the replay rule for reads (spec §4.0). The scope below is the sealed road, kept while parties move and then retired.
 
+> **2026-12-27:** three things were added that are worth a look. **News** (spec §15, `go/news`): one JWS over the canonical JSON of an envelope, carried unchanged by seven carriers; is «the reader checks `from` against the business it expects» enough where one address hears from many shops? **Web Push** (`go/news/webpush.go`): RFC 8291's encryption written by us on Go's standard library; it gives RFC 8291's own example (Appendix A) byte for byte. **Delivery to addresses strangers chose** (`oa.CheckDeliveryURL`, `oa.SafeHTTPClient`, `news.Sender`). The sealed road, most of the scope below, ends on 31 December 2027 (spec Appendix C), so a reviewer's time is better spent on the standard road.
+
 DCP has had no outside cryptographic review. This file is the package for one: what to read, what we claim, what we tested ourselves, and the questions we cannot answer alone. Until a reviewer signs off, DCP's security claims are «by our own tests», never «proven».
 
 ## Scope, in order of risk

@@ -1,0 +1,390 @@
+{
+  "about": "Spec §15: one envelope and the exact shape each carrier gives it. Test keys and secrets from fixed seeds: they protect nothing. A signature that is random by nature (ES256, a push's own key) is not here; its inputs are.",
+  "business": {
+    "from": "https://books.example/.well-known/open-action.json",
+    "jwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "x": "iOR2lURJQLw8airG_1LqCPq-vNh8WdWK1Lkw1genYNE",
+      "kid": "bGr2ChzhZQS6P-MMqJd16uy4pfhMAsm-Jvd5f8EGzks",
+      "use": "sig",
+      "alg": "EdDSA"
+    },
+    "seed": "28292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f4041424344454647"
+  },
+  "dcp": {
+    "arguments": {
+      "news": "1",
+      "id": "n_7f3k2m9qX4",
+      "type": "product.back_in_stock",
+      "about": {
+        "kind": "product",
+        "id": "123"
+      },
+      "time": "2027-01-15T08:00:00Z",
+      "from": "https://books.example/.well-known/open-action.json",
+      "audience": "public",
+      "text": "The Blue Kettle is back in stock.",
+      "lang": "en",
+      "url": "https://books.example/p/123",
+      "data": {
+        "id": "123",
+        "title": "The Blue Kettle",
+        "price": {
+          "amount": 3400,
+          "currency": "EUR"
+        },
+        "inStock": true
+      },
+      "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6ImJHcjJDaHpoWlFTNlAtTU1xSmQxNnV5NHBmaE1Bc20tSnZkNWY4RUd6a3MiLCJ0eXAiOiJkY3AtbmV3cytqd3MifQ.eyJhYm91dCI6eyJpZCI6IjEyMyIsImtpbmQiOiJwcm9kdWN0In0sImF1ZGllbmNlIjoicHVibGljIiwiZGF0YSI6eyJpZCI6IjEyMyIsImluU3RvY2siOnRydWUsInByaWNlIjp7ImFtb3VudCI6MzQwMCwiY3VycmVuY3kiOiJFVVIifSwidGl0bGUiOiJUaGUgQmx1ZSBLZXR0bGUifSwiZnJvbSI6Imh0dHBzOi8vYm9va3MuZXhhbXBsZS8ud2VsbC1rbm93bi9vcGVuLWFjdGlvbi5qc29uIiwiaWQiOiJuXzdmM2sybTlxWDQiLCJsYW5nIjoiZW4iLCJuZXdzIjoiMSIsInRleHQiOiJUaGUgQmx1ZSBLZXR0bGUgaXMgYmFjayBpbiBzdG9jay4iLCJ0aW1lIjoiMjAyNy0wMS0xNVQwODowMDowMFoiLCJ0eXBlIjoicHJvZHVjdC5iYWNrX2luX3N0b2NrIiwidXJsIjoiaHR0cHM6Ly9ib29rcy5leGFtcGxlL3AvMTIzIn0.nEOnT2sZjhhnzWEbQuupt5Qu8tuUTsZwoJ_xFqahJFx1Em9wNMLbPi-TMbkR4nroLEG7w1RXboX7eY1fOvmmBg"
+    },
+    "idempotencyKey": "n_7f3k2m9qX4",
+    "tool": "news.receive"
+  },
+  "email": {
+    "from": "shop@books.example",
+    "message": "From: \"Example Books\" <shop@books.example>\r\nTo: <reader@mail.example>\r\nSubject: Order 1001 is on its way.\r\nDate: Fri, 15 Jan 2027 08:00:00 +0000\r\nMessage-ID: <n_shipped-1001a@books.example>\r\nAuto-Submitted: auto-generated\r\nList-Unsubscribe: <https://books.example/stop/abc>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\nContent-Language: en\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nOrder 1001 is on its way.\r\n\r\nhttps://books.example/orders/1001\r\n\r\nYou get this because you ordered from Example Books.\r\nhttps://books.example/stop/abc\r\n",
+    "to": "reader@mail.example"
+  },
+  "envelopes": [
+    {
+      "envelope": {
+        "news": "1",
+        "id": "n_7f3k2m9qX4",
+        "type": "product.back_in_stock",
+        "about": {
+          "kind": "product",
+          "id": "123"
+        },
+        "time": "2027-01-15T08:00:00Z",
+        "from": "https://books.example/.well-known/open-action.json",
+        "audience": "public",
+        "text": "The Blue Kettle is back in stock.",
+        "lang": "en",
+        "url": "https://books.example/p/123",
+        "data": {
+          "id": "123",
+          "title": "The Blue Kettle",
+          "price": {
+            "amount": 3400,
+            "currency": "EUR"
+          },
+          "inStock": true
+        },
+        "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6ImJHcjJDaHpoWlFTNlAtTU1xSmQxNnV5NHBmaE1Bc20tSnZkNWY4RUd6a3MiLCJ0eXAiOiJkY3AtbmV3cytqd3MifQ.eyJhYm91dCI6eyJpZCI6IjEyMyIsImtpbmQiOiJwcm9kdWN0In0sImF1ZGllbmNlIjoicHVibGljIiwiZGF0YSI6eyJpZCI6IjEyMyIsImluU3RvY2siOnRydWUsInByaWNlIjp7ImFtb3VudCI6MzQwMCwiY3VycmVuY3kiOiJFVVIifSwidGl0bGUiOiJUaGUgQmx1ZSBLZXR0bGUifSwiZnJvbSI6Imh0dHBzOi8vYm9va3MuZXhhbXBsZS8ud2VsbC1rbm93bi9vcGVuLWFjdGlvbi5qc29uIiwiaWQiOiJuXzdmM2sybTlxWDQiLCJsYW5nIjoiZW4iLCJuZXdzIjoiMSIsInRleHQiOiJUaGUgQmx1ZSBLZXR0bGUgaXMgYmFjayBpbiBzdG9jay4iLCJ0aW1lIjoiMjAyNy0wMS0xNVQwODowMDowMFoiLCJ0eXBlIjoicHJvZHVjdC5iYWNrX2luX3N0b2NrIiwidXJsIjoiaHR0cHM6Ly9ib29rcy5leGFtcGxlL3AvMTIzIn0.nEOnT2sZjhhnzWEbQuupt5Qu8tuUTsZwoJ_xFqahJFx1Em9wNMLbPi-TMbkR4nroLEG7w1RXboX7eY1fOvmmBg"
+      },
+      "name": "back in stock, for everyone",
+      "ok": true
+    },
+    {
+      "envelope": {
+        "news": "1",
+        "id": "n_shipped-1001a",
+        "type": "order.changed",
+        "about": {
+          "kind": "order",
+          "id": "1001"
+        },
+        "time": "2027-01-15T08:00:00Z",
+        "from": "https://books.example/.well-known/open-action.json",
+        "audience": "private",
+        "text": "Order 1001 is on its way.",
+        "lang": "en",
+        "url": "https://books.example/orders/1001",
+        "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6ImJHcjJDaHpoWlFTNlAtTU1xSmQxNnV5NHBmaE1Bc20tSnZkNWY4RUd6a3MiLCJ0eXAiOiJkY3AtbmV3cytqd3MifQ.eyJhYm91dCI6eyJpZCI6IjEwMDEiLCJraW5kIjoib3JkZXIifSwiYXVkaWVuY2UiOiJwcml2YXRlIiwiZnJvbSI6Imh0dHBzOi8vYm9va3MuZXhhbXBsZS8ud2VsbC1rbm93bi9vcGVuLWFjdGlvbi5qc29uIiwiaWQiOiJuX3NoaXBwZWQtMTAwMWEiLCJsYW5nIjoiZW4iLCJuZXdzIjoiMSIsInRleHQiOiJPcmRlciAxMDAxIGlzIG9uIGl0cyB3YXkuIiwidGltZSI6IjIwMjctMDEtMTVUMDg6MDA6MDBaIiwidHlwZSI6Im9yZGVyLmNoYW5nZWQiLCJ1cmwiOiJodHRwczovL2Jvb2tzLmV4YW1wbGUvb3JkZXJzLzEwMDEifQ.um3dp_k9BWLznIMNVzapLufeEmE6CJ3Ah86AyT74jUENc6-7YRtkEI9PJ_j2nxSCTawlxrniwPT4bwfFeYzVBA"
+      },
+      "name": "an order shipped, for one person",
+      "ok": true
+    },
+    {
+      "envelope": {
+        "news": "1",
+        "id": "n_7f3k2m9qX4",
+        "type": "product.back_in_stock",
+        "about": {
+          "kind": "product",
+          "id": "123"
+        },
+        "time": "2027-01-15T08:00:00Z",
+        "from": "https://books.example/.well-known/open-action.json",
+        "audience": "public",
+        "text": "The Blue Kettle is free today.",
+        "lang": "en",
+        "url": "https://books.example/p/123",
+        "data": {
+          "id": "123",
+          "title": "The Blue Kettle",
+          "price": {
+            "amount": 3400,
+            "currency": "EUR"
+          },
+          "inStock": true
+        },
+        "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6ImJHcjJDaHpoWlFTNlAtTU1xSmQxNnV5NHBmaE1Bc20tSnZkNWY4RUd6a3MiLCJ0eXAiOiJkY3AtbmV3cytqd3MifQ.eyJhYm91dCI6eyJpZCI6IjEyMyIsImtpbmQiOiJwcm9kdWN0In0sImF1ZGllbmNlIjoicHVibGljIiwiZGF0YSI6eyJpZCI6IjEyMyIsImluU3RvY2siOnRydWUsInByaWNlIjp7ImFtb3VudCI6MzQwMCwiY3VycmVuY3kiOiJFVVIifSwidGl0bGUiOiJUaGUgQmx1ZSBLZXR0bGUifSwiZnJvbSI6Imh0dHBzOi8vYm9va3MuZXhhbXBsZS8ud2VsbC1rbm93bi9vcGVuLWFjdGlvbi5qc29uIiwiaWQiOiJuXzdmM2sybTlxWDQiLCJsYW5nIjoiZW4iLCJuZXdzIjoiMSIsInRleHQiOiJUaGUgQmx1ZSBLZXR0bGUgaXMgYmFjayBpbiBzdG9jay4iLCJ0aW1lIjoiMjAyNy0wMS0xNVQwODowMDowMFoiLCJ0eXBlIjoicHJvZHVjdC5iYWNrX2luX3N0b2NrIiwidXJsIjoiaHR0cHM6Ly9ib29rcy5leGFtcGxlL3AvMTIzIn0.nEOnT2sZjhhnzWEbQuupt5Qu8tuUTsZwoJ_xFqahJFx1Em9wNMLbPi-TMbkR4nroLEG7w1RXboX7eY1fOvmmBg"
+      },
+      "name": "a word was changed after signing",
+      "ok": false
+    },
+    {
+      "envelope": {
+        "news": "1",
+        "id": "n_7f3k2m9qX4",
+        "type": "product.back_in_stock",
+        "about": {
+          "kind": "product",
+          "id": "123"
+        },
+        "time": "2027-01-15T08:00:00Z",
+        "from": "https://other.example/.well-known/open-action.json",
+        "audience": "public",
+        "text": "The Blue Kettle is back in stock.",
+        "lang": "en",
+        "url": "https://books.example/p/123",
+        "data": {
+          "id": "123",
+          "title": "The Blue Kettle",
+          "price": {
+            "amount": 3400,
+            "currency": "EUR"
+          },
+          "inStock": true
+        },
+        "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6ImJHcjJDaHpoWlFTNlAtTU1xSmQxNnV5NHBmaE1Bc20tSnZkNWY4RUd6a3MiLCJ0eXAiOiJkY3AtbmV3cytqd3MifQ.eyJhYm91dCI6eyJpZCI6IjEyMyIsImtpbmQiOiJwcm9kdWN0In0sImF1ZGllbmNlIjoicHVibGljIiwiZGF0YSI6eyJpZCI6IjEyMyIsImluU3RvY2siOnRydWUsInByaWNlIjp7ImFtb3VudCI6MzQwMCwiY3VycmVuY3kiOiJFVVIifSwidGl0bGUiOiJUaGUgQmx1ZSBLZXR0bGUifSwiZnJvbSI6Imh0dHBzOi8vYm9va3MuZXhhbXBsZS8ud2VsbC1rbm93bi9vcGVuLWFjdGlvbi5qc29uIiwiaWQiOiJuXzdmM2sybTlxWDQiLCJsYW5nIjoiZW4iLCJuZXdzIjoiMSIsInRleHQiOiJUaGUgQmx1ZSBLZXR0bGUgaXMgYmFjayBpbiBzdG9jay4iLCJ0aW1lIjoiMjAyNy0wMS0xNVQwODowMDowMFoiLCJ0eXBlIjoicHJvZHVjdC5iYWNrX2luX3N0b2NrIiwidXJsIjoiaHR0cHM6Ly9ib29rcy5leGFtcGxlL3AvMTIzIn0.nEOnT2sZjhhnzWEbQuupt5Qu8tuUTsZwoJ_xFqahJFx1Em9wNMLbPi-TMbkR4nroLEG7w1RXboX7eY1fOvmmBg"
+      },
+      "name": "from another business",
+      "ok": false
+    }
+  ],
+  "feed": {
+    "version": "https://jsonfeed.org/version/1.1",
+    "title": "Example Books",
+    "home_page_url": "https://books.example",
+    "feed_url": "https://books.example/news.json",
+    "items": [
+      {
+        "id": "n_7f3k2m9qX4",
+        "url": "https://books.example/p/123",
+        "content_text": "The Blue Kettle is back in stock.",
+        "date_published": "2027-01-15T08:00:00Z",
+        "language": "en",
+        "tags": [
+          "product.back_in_stock"
+        ],
+        "_dcp": {
+          "news": "1",
+          "id": "n_7f3k2m9qX4",
+          "type": "product.back_in_stock",
+          "about": {
+            "kind": "product",
+            "id": "123"
+          },
+          "time": "2027-01-15T08:00:00Z",
+          "from": "https://books.example/.well-known/open-action.json",
+          "audience": "public",
+          "text": "The Blue Kettle is back in stock.",
+          "lang": "en",
+          "url": "https://books.example/p/123",
+          "data": {
+            "id": "123",
+            "title": "The Blue Kettle",
+            "price": {
+              "amount": 3400,
+              "currency": "EUR"
+            },
+            "inStock": true
+          },
+          "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6ImJHcjJDaHpoWlFTNlAtTU1xSmQxNnV5NHBmaE1Bc20tSnZkNWY4RUd6a3MiLCJ0eXAiOiJkY3AtbmV3cytqd3MifQ.eyJhYm91dCI6eyJpZCI6IjEyMyIsImtpbmQiOiJwcm9kdWN0In0sImF1ZGllbmNlIjoicHVibGljIiwiZGF0YSI6eyJpZCI6IjEyMyIsImluU3RvY2siOnRydWUsInByaWNlIjp7ImFtb3VudCI6MzQwMCwiY3VycmVuY3kiOiJFVVIifSwidGl0bGUiOiJUaGUgQmx1ZSBLZXR0bGUifSwiZnJvbSI6Imh0dHBzOi8vYm9va3MuZXhhbXBsZS8ud2VsbC1rbm93bi9vcGVuLWFjdGlvbi5qc29uIiwiaWQiOiJuXzdmM2sybTlxWDQiLCJsYW5nIjoiZW4iLCJuZXdzIjoiMSIsInRleHQiOiJUaGUgQmx1ZSBLZXR0bGUgaXMgYmFjayBpbiBzdG9jay4iLCJ0aW1lIjoiMjAyNy0wMS0xNVQwODowMDowMFoiLCJ0eXBlIjoicHJvZHVjdC5iYWNrX2luX3N0b2NrIiwidXJsIjoiaHR0cHM6Ly9ib29rcy5leGFtcGxlL3AvMTIzIn0.nEOnT2sZjhhnzWEbQuupt5Qu8tuUTsZwoJ_xFqahJFx1Em9wNMLbPi-TMbkR4nroLEG7w1RXboX7eY1fOvmmBg"
+        }
+      }
+    ]
+  },
+  "mcp": {
+    "body": "{\"eventId\":\"n_7f3k2m9qX4\",\"name\":\"product.back_in_stock\",\"timestamp\":\"2027-01-15T08:00:00Z\",\"data\":{\"news\":\"1\",\"id\":\"n_7f3k2m9qX4\",\"type\":\"product.back_in_stock\",\"about\":{\"kind\":\"product\",\"id\":\"123\"},\"time\":\"2027-01-15T08:00:00Z\",\"from\":\"https://books.example/.well-known/open-action.json\",\"audience\":\"public\",\"text\":\"The Blue Kettle is back in stock.\",\"lang\":\"en\",\"url\":\"https://books.example/p/123\",\"data\":{\"id\":\"123\",\"title\":\"The Blue Kettle\",\"price\":{\"amount\":3400,\"currency\":\"EUR\"},\"inStock\":true},\"jws\":\"eyJhbGciOiJFZERTQSIsImtpZCI6ImJHcjJDaHpoWlFTNlAtTU1xSmQxNnV5NHBmaE1Bc20tSnZkNWY4RUd6a3MiLCJ0eXAiOiJkY3AtbmV3cytqd3MifQ.eyJhYm91dCI6eyJpZCI6IjEyMyIsImtpbmQiOiJwcm9kdWN0In0sImF1ZGllbmNlIjoicHVibGljIiwiZGF0YSI6eyJpZCI6IjEyMyIsImluU3RvY2siOnRydWUsInByaWNlIjp7ImFtb3VudCI6MzQwMCwiY3VycmVuY3kiOiJFVVIifSwidGl0bGUiOiJUaGUgQmx1ZSBLZXR0bGUifSwiZnJvbSI6Imh0dHBzOi8vYm9va3MuZXhhbXBsZS8ud2VsbC1rbm93bi9vcGVuLWFjdGlvbi5qc29uIiwiaWQiOiJuXzdmM2sybTlxWDQiLCJsYW5nIjoiZW4iLCJuZXdzIjoiMSIsInRleHQiOiJUaGUgQmx1ZSBLZXR0bGUgaXMgYmFjayBpbiBzdG9jay4iLCJ0aW1lIjoiMjAyNy0wMS0xNVQwODowMDowMFoiLCJ0eXBlIjoicHJvZHVjdC5iYWNrX2luX3N0b2NrIiwidXJsIjoiaHR0cHM6Ly9ib29rcy5leGFtcGxlL3AvMTIzIn0.nEOnT2sZjhhnzWEbQuupt5Qu8tuUTsZwoJ_xFqahJFx1Em9wNMLbPi-TMbkR4nroLEG7w1RXboX7eY1fOvmmBg\"}}",
+    "headers": {
+      "content-type": "application/json",
+      "webhook-id": "msg_2KWPBgLlAfxdpx2AI54p",
+      "webhook-signature": "v1,2nKNZzQZ0l/LKW88pSun1CIUQblF/Eq46zIn1UdkzKc=",
+      "webhook-timestamp": "1800000000",
+      "x-mcp-subscription-id": "sub_a3f1c8e2b0d49f7e"
+    },
+    "method": "POST",
+    "url": "https://proxy.example/hooks/1"
+  },
+  "now": 1800000000,
+  "secret": "whsec_ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoM=",
+  "ucp": {
+    "body": {
+      "checkout_id": "chk_55",
+      "currency": "EUR",
+      "fulfillment": {
+        "events": [
+          {
+            "carrier": "Posti",
+            "id": "f1-1",
+            "line_items": [
+              {
+                "id": "l1",
+                "quantity": 1
+              }
+            ],
+            "occurred_at": "2027-01-15T08:00:00Z",
+            "tracking_number": "JJFI1",
+            "tracking_url": "https://posti.example/JJFI1",
+            "type": "shipped"
+          }
+        ]
+      },
+      "id": "1001",
+      "label": "1001",
+      "line_items": [
+        {
+          "id": "l1",
+          "item": {
+            "id": "123",
+            "price": 3400,
+            "title": "The Blue Kettle"
+          },
+          "quantity": {
+            "fulfilled": 1,
+            "original": 1,
+            "total": 1
+          },
+          "status": "fulfilled",
+          "totals": [
+            {
+              "amount": 3400,
+              "type": "subtotal"
+            },
+            {
+              "amount": 3400,
+              "type": "total"
+            }
+          ]
+        }
+      ],
+      "permalink_url": "https://books.example/orders/1001",
+      "totals": [
+        {
+          "amount": 3400,
+          "type": "subtotal"
+        },
+        {
+          "amount": 500,
+          "display_text": "Post",
+          "type": "fulfillment"
+        },
+        {
+          "amount": 3900,
+          "type": "total"
+        }
+      ],
+      "ucp": {
+        "capabilities": {
+          "dev.ucp.shopping.order": [
+            {
+              "version": "2026-08-25"
+            }
+          ]
+        },
+        "version": "2026-08-25"
+      }
+    },
+    "checkout": "chk_55",
+    "covered": [
+      "@method",
+      "@authority",
+      "@path",
+      "ucp-agent",
+      "content-digest",
+      "content-type",
+      "webhook-id",
+      "webhook-timestamp"
+    ],
+    "headers": {
+      "content-type": "application/json",
+      "ucp-agent": "profile=\"https://books.example/.well-known/ucp\"",
+      "webhook-id": "n_shipped-1001a",
+      "webhook-timestamp": "1800000000"
+    },
+    "order": {
+      "id": "1001",
+      "number": "1001",
+      "status": "shipped",
+      "date": "2027-01-15T08:00:00Z",
+      "permalink": "https://books.example/orders/1001",
+      "total": {
+        "amount": 3900,
+        "currency": "EUR"
+      },
+      "totals": [
+        {
+          "type": "subtotal",
+          "amount": 3400
+        },
+        {
+          "type": "delivery",
+          "amount": 500,
+          "label": "Post"
+        },
+        {
+          "type": "total",
+          "amount": 3900
+        }
+      ],
+      "lines": [
+        {
+          "lineId": "l1",
+          "productId": "123",
+          "title": "The Blue Kettle",
+          "quantity": {
+            "ordered": 1,
+            "current": 1,
+            "fulfilled": 1
+          },
+          "price": 3400,
+          "total": 3400
+        }
+      ],
+      "fulfillments": [
+        {
+          "id": "f1",
+          "type": "shipping",
+          "carrier": "Posti",
+          "trackingNumber": "JJFI1",
+          "trackingUrl": "https://posti.example/JJFI1",
+          "lines": [
+            {
+              "lineId": "l1",
+              "quantity": 1
+            }
+          ],
+          "events": [
+            {
+              "type": "shipped",
+              "at": "2027-01-15T08:00:00Z"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "webhook": {
+    "body": "{\"type\":\"product.back_in_stock\",\"timestamp\":\"2027-01-15T08:00:00Z\",\"data\":{\"news\":\"1\",\"id\":\"n_7f3k2m9qX4\",\"type\":\"product.back_in_stock\",\"about\":{\"kind\":\"product\",\"id\":\"123\"},\"time\":\"2027-01-15T08:00:00Z\",\"from\":\"https://books.example/.well-known/open-action.json\",\"audience\":\"public\",\"text\":\"The Blue Kettle is back in stock.\",\"lang\":\"en\",\"url\":\"https://books.example/p/123\",\"data\":{\"id\":\"123\",\"title\":\"The Blue Kettle\",\"price\":{\"amount\":3400,\"currency\":\"EUR\"},\"inStock\":true},\"jws\":\"eyJhbGciOiJFZERTQSIsImtpZCI6ImJHcjJDaHpoWlFTNlAtTU1xSmQxNnV5NHBmaE1Bc20tSnZkNWY4RUd6a3MiLCJ0eXAiOiJkY3AtbmV3cytqd3MifQ.eyJhYm91dCI6eyJpZCI6IjEyMyIsImtpbmQiOiJwcm9kdWN0In0sImF1ZGllbmNlIjoicHVibGljIiwiZGF0YSI6eyJpZCI6IjEyMyIsImluU3RvY2siOnRydWUsInByaWNlIjp7ImFtb3VudCI6MzQwMCwiY3VycmVuY3kiOiJFVVIifSwidGl0bGUiOiJUaGUgQmx1ZSBLZXR0bGUifSwiZnJvbSI6Imh0dHBzOi8vYm9va3MuZXhhbXBsZS8ud2VsbC1rbm93bi9vcGVuLWFjdGlvbi5qc29uIiwiaWQiOiJuXzdmM2sybTlxWDQiLCJsYW5nIjoiZW4iLCJuZXdzIjoiMSIsInRleHQiOiJUaGUgQmx1ZSBLZXR0bGUgaXMgYmFjayBpbiBzdG9jay4iLCJ0aW1lIjoiMjAyNy0wMS0xNVQwODowMDowMFoiLCJ0eXBlIjoicHJvZHVjdC5iYWNrX2luX3N0b2NrIiwidXJsIjoiaHR0cHM6Ly9ib29rcy5leGFtcGxlL3AvMTIzIn0.nEOnT2sZjhhnzWEbQuupt5Qu8tuUTsZwoJ_xFqahJFx1Em9wNMLbPi-TMbkR4nroLEG7w1RXboX7eY1fOvmmBg\"}}",
+    "headers": {
+      "content-type": "application/json",
+      "webhook-id": "n_7f3k2m9qX4",
+      "webhook-signature": "v1,xhf43NN/12QOo87MFzwmkZzyCcH1lrA2PKHj7gELjNg=",
+      "webhook-timestamp": "1800000000"
+    },
+    "method": "POST",
+    "url": "https://hooks.example/dcp"
+  },
+  "webpush_rfc8291": {
+    "auth": "BTBZMqHH6r4Tts7J_aSIgg",
+    "body": "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN",
+    "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+    "plaintext": "When I grow up, I want to be a watermelon",
+    "salt": "DGv6ra1nlYgDCS1FRnbzlw",
+    "server_private": "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw"
+  }
+}

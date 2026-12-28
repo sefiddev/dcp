@@ -1,0 +1,448 @@
+
+
+
+
+Agent Communication Protocols                                    A. NAME
+Internet-Draft                                                     Sefid
+Intended status: Informational                          27 December 2026
+Expires: 30 June 2027
+
+
+              Reaching an Agent That Has No Public Address
+               draft-sefid-agentproto-reaching-agents-00
+
+Abstract
+
+   Protocols between software agents mostly assume that the side that
+   has something to say can open a connection to the other.  An agent
+   that runs on a telephone, in a browser or behind an address
+   translator cannot be reached that way, and yet it is often the one
+   that must hear: that an order was shipped, that a payment failed,
+   that a question needs an answer.  This document describes the problem
+   from the side of a business that must reach such an agent, lists what
+   a solution has to provide, compares the ways in use today, and
+   describes one of them, a held request the agent opens itself, in
+   enough detail to be discussed.  It asks the working group whether
+   this belongs in its dialog management protocol.
+
+Status of This Memo
+
+   This Internet-Draft is submitted in full conformance with the
+   provisions of BCP 78 and BCP 79.
+
+   Internet-Drafts are working documents of the Internet Engineering
+   Task Force (IETF).  Note that other groups may also distribute
+   working documents as Internet-Drafts.  The list of current Internet-
+   Drafts is at https://datatracker.ietf.org/drafts/current/.
+
+   Internet-Drafts are draft documents valid for a maximum of six months
+   and may be updated, replaced, or obsoleted by other documents at any
+   time.  It is inappropriate to use Internet-Drafts as reference
+   material or to cite them other than as "work in progress."
+
+   This Internet-Draft will expire on 30 June 2027.
+
+Copyright Notice
+
+   Copyright (c) 2026 IETF Trust and the persons identified as the
+   document authors.  All rights reserved.
+
+   This document is subject to BCP 78 and the IETF Trust's Legal
+   Provisions Relating to IETF Documents (https://trustee.ietf.org/
+   license-info) in effect on the date of publication of this document.
+
+
+
+NAME                      Expires 30 June 2027                  [Page 1]
+
+Internet-Draft               Reaching Agents               December 2026
+
+
+   Please review these documents carefully, as they describe your rights
+   and restrictions with respect to this document.  Code Components
+   extracted from this document must include Revised BSD License text as
+   described in Section 4.e of the Trust Legal Provisions and are
+   provided without warranty as described in the Revised BSD License.
+
+Table of Contents
+
+   1.  Introduction  . . . . . . . . . . . . . . . . . . . . . . . .   2
+     1.1.  Terms . . . . . . . . . . . . . . . . . . . . . . . . . .   3
+   2.  What Is Needed  . . . . . . . . . . . . . . . . . . . . . . .   3
+   3.  The Ways in Use Today . . . . . . . . . . . . . . . . . . . .   4
+   4.  A Held Request the Agent Opens  . . . . . . . . . . . . . . .   4
+     4.1.  Whose Key . . . . . . . . . . . . . . . . . . . . . . . .   5
+   5.  Questions for the Working Group . . . . . . . . . . . . . . .   5
+   6.  Implementation Status . . . . . . . . . . . . . . . . . . . .   6
+   7.  Security Considerations . . . . . . . . . . . . . . . . . . .   6
+   8.  Privacy Considerations  . . . . . . . . . . . . . . . . . . .   7
+   9.  IANA Considerations . . . . . . . . . . . . . . . . . . . . .   7
+   10. References  . . . . . . . . . . . . . . . . . . . . . . . . .   7
+     10.1.  Normative References . . . . . . . . . . . . . . . . . .   7
+     10.2.  Informative References . . . . . . . . . . . . . . . . .   7
+   Author's Address  . . . . . . . . . . . . . . . . . . . . . . . .   8
+
+1.  Introduction
+
+   A person asks an agent to order a book.  The order takes a minute.
+   What follows takes a week: the payment is confirmed or fails, the
+   parcel leaves, a second book the person asked about is back in stock,
+   the shop has a question.  In each case the business has news, and the
+   agent that placed the order is the right one to hear it.
+
+   If the agent is a service with a public address, the business can
+   call it.  If the agent is an application on the person's own device,
+   there is no address to call.  Deployed systems then fall back on
+   asking again and again, on a relay run by the agent's maker, or on
+   not telling at all.
+
+   The charter of the working group [CHARTER] covers the continuity of a
+   dialog when a participant changes device or network attachment, and
+   the handling of unreachability.  The use cases and requirements draft
+   [I-D.ietf-agentproto-usecases-requirements] requires, in its version
+   00, agent-initiated notifications during a task and the detection of
+   an unavailable agent.  It does not speak of a participant that was
+   never reachable from outside.  This document offers that case.
+
+
+
+
+
+
+NAME                      Expires 30 June 2027                  [Page 2]
+
+Internet-Draft               Reaching Agents               December 2026
+
+
+1.1.  Terms
+
+   The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
+   "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
+   "OPTIONAL" in this document are to be interpreted as described in BCP
+   14 [RFC2119] [RFC8174] when, and only when, they appear in all
+   capitals, as shown here.
+
+   Business:  The side that has news.  It has a public address.
+
+   Agent:  Software that acts for a person towards businesses.
+
+   Unaddressed agent:  An agent to which no other party can open a
+      connection.
+
+   Call:  A request the business makes of the agent, which may need an
+      answer.
+
+   News:  A statement that something changed, which needs none.
+
+2.  What Is Needed
+
+   1.  N1.  The business can reach an agent that has no public address,
+       without a relay that can read or change what is said.
+
+   2.  N2.  The agent knows which business speaks, and the business
+       knows which agent hears, by keys and not by the connection alone.
+       The keys an unaddressed agent uses have to be found somewhere: it
+       can sign, and it cannot serve a document.
+
+   3.  N3.  The business can ask and get an answer, not only tell.
+
+   4.  N4.  What was said while the agent was away is not lost, and is
+       not heard twice as two things.
+
+   5.  N5.  A dialog begun on one device can be heard on another.
+
+   6.  N6.  An agent that listens costs a small business little, and a
+       stranger cannot make it cost much.
+
+   7.  N7.  A business learns that an agent has gone away for good, and
+       stops.
+
+   8.  N8.  A device may sleep.  The method does not keep a radio awake
+       for a week.
+
+
+
+
+
+
+NAME                      Expires 30 June 2027                  [Page 3]
+
+Internet-Draft               Reaching Agents               December 2026
+
+
+3.  The Ways in Use Today
+
+   +=================+=============+==================+================+
+   | Way             | Reaches an  | Carries an       | What is left   |
+   |                 | unaddressed | answer           | open           |
+   |                 | agent       |                  |                |
+   +=================+=============+==================+================+
+   | Webhook to the  | through the | in the response, | N1: the        |
+   | agent's maker   | maker's     | if the maker's   | relay reads    |
+   |                 | server      | server can give  | everything     |
+   |                 |             | it               |                |
+   +-----------------+-------------+------------------+----------------+
+   | Polling, for    | yes         | no               | N3; news is    |
+   | example events/ |             |                  | as late as     |
+   | poll of         |             |                  | the next       |
+   | [MCP-EVENTS]    |             |                  | poll           |
+   +-----------------+-------------+------------------+----------------+
+   | A held stream,  | while it is | no               | N3, N8         |
+   | for example     | open        |                  |                |
+   | events/stream   |             |                  |                |
+   | of [MCP-EVENTS] |             |                  |                |
+   +-----------------+-------------+------------------+----------------+
+   | Web Push        | yes, also   | no               | N3; about      |
+   | [RFC8030]       | asleep      |                  | four           |
+   | [RFC8291]       |             |                  | kilobytes; a   |
+   |                 |             |                  | push service   |
+   |                 |             |                  | per platform   |
+   +-----------------+-------------+------------------+----------------+
+   | A held request  | while it    | yes              | N8, unless a   |
+   | the agent opens | asks        |                  | push wakes     |
+   | (Section 4)     |             |                  | it             |
+   +-----------------+-------------+------------------+----------------+
+
+                                  Table 1
+
+   No single way meets all of Section 2.  A held request together with
+   an empty push that only says "ask now" meets N1 to N4 and N8, and
+   leaves N5 to the dialog identifier the working group is to define.
+
+4.  A Held Request the Agent Opens
+
+   The agent sends an HTTP POST [RFC9110] to the business, signed as
+   itself with HTTP Message Signatures [RFC9421].  It says how long it
+   is willing to wait and brings the answers to earlier calls:
+
+   { "wait": 25,
+     "results": [ { "id": "c41", "result": { "status": "done" } } ] }
+
+
+
+
+NAME                      Expires 30 June 2027                  [Page 4]
+
+Internet-Draft               Reaching Agents               December 2026
+
+
+   The business holds the request until it has something for that agent
+   or the time is over, and answers with the calls it wants run:
+
+   { "calls": [ { "id": "c42", "name": "order.status",
+       "arguments": { "externalOrderId": "1001",
+                      "status": "shipped" } } ] }
+
+   The rules that make this safe to depend on:
+
+   *  A call has an identifier that is unique between the two.  The
+      agent MUST run a call once, however often it is given, and MUST
+      give its first result again when asked again.
+
+   *  The business MUST give a call again until its result has arrived
+      or its time is over.  A response that was sent is not a response
+      that was heard.
+
+   *  The business MUST limit the requests it holds for one agent and in
+      all, and SHOULD hold no more than one per agent key.  A second
+      request from the same agent takes the place of the first.
+
+   *  The wait SHOULD be shorter than the idle limits of the proxies on
+      the way; 25 seconds has served.
+
+   *  The agent MUST treat a call as a request from that business alone,
+      with no more right than any other request it could make: it cannot
+      lead the agent to act at another business.
+
+   *  An agent that will be away MAY give the business a push
+      subscription.  The push SHOULD say nothing but that there is
+      something to ask for.
+
+4.1.  Whose Key
+
+   An unaddressed agent can sign and cannot be asked for its key.  Two
+   ways are known.  Its maker hosts a document with the key at an https
+   address, and the signature names that address; every copy of the
+   application then either shares one key, which cannot be kept secret
+   on people's devices, or needs a document of its own.  Or the maker's
+   document vouches, with a short statement, for a key made on the
+   device.  The second is better and has no common form today.  This is
+   the part the authors most want discussed.
+
+5.  Questions for the Working Group
+
+   1.  Is a participant that never had a public address in scope, beside
+       one that lost it for a while?
+
+
+
+
+NAME                      Expires 30 June 2027                  [Page 5]
+
+Internet-Draft               Reaching Agents               December 2026
+
+
+   2.  Should the dialog management protocol define "the other side will
+       ask" as a state of a dialog, with its own timers, apart from "the
+       other side is gone"?
+
+   3.  Can the dialog identifier let another device of the same person
+       take over listening (N5), and who allows it?
+
+   4.  Is a binding of this to HTTP enough, or is it one of several,
+       with WebTransport and Web Push beside it?
+
+   5.  Where does the key of a device-bound agent live?
+
+6.  Implementation Status
+
+   This section is to be removed before publication as an RFC.  It
+   follows [RFC7942].
+
+   The Duplex Commerce Protocol [DCP] has the held request of Section 4
+   under the name dcp/listen.  It is implemented in Go and TypeScript,
+   by one company, and tested between the two.  Both implementations
+   differ from this text in one way: a call that was handed over and
+   whose response was lost is not given again; the business sees that no
+   result came.  The company's one production pair does not use dcp/
+   listen, because its agent has a public address.  No independent
+   implementation is known.
+
+7.  Security Considerations
+
+   A held request is a cheap way to keep a server busy.  A business has
+   to know the agent before it holds anything: the signature is checked
+   first, unknown agents are refused at once, and the limits of
+   Section 4 apply.
+
+   What a business sends is data.  An agent built on a language model
+   has to keep it apart from its own instructions, and the arrival of a
+   call is not a reason to act elsewhere.
+
+   A proxy that ends TLS sees the calls and the results.  Signatures
+   over the request stop it from posing as the agent; the response is
+   protected by TLS alone, unless its content is signed as well.  A
+   business that cares signs what it says.
+
+   A captured request can be sent again while its signature is valid.
+   It brings old results, which do nothing the second time, and it could
+   take calls meant for the agent.  A business therefore MUST refuse a
+   signature it has seen, and the rule that calls are given again until
+   answered repairs what was taken.
+
+
+
+
+NAME                      Expires 30 June 2027                  [Page 6]
+
+Internet-Draft               Reaching Agents               December 2026
+
+
+8.  Privacy Considerations
+
+   An agent that listens tells the business when its person's device is
+   awake and from which network.  An agent SHOULD listen only where it
+   waits for something, and SHOULD stop when the matter is closed.  A
+   relay or a push service learns which business has news and when,
+   though not what; a push without content tells it least.
+
+   One key used at many businesses lets them recognize the same person.
+   A key for each business avoids this and makes the question of where
+   keys live harder.
+
+9.  IANA Considerations
+
+   This document has no IANA actions.
+
+10.  References
+
+10.1.  Normative References
+
+   [RFC2119]  Bradner, S., "Key words for use in RFCs to Indicate
+              Requirement Levels", BCP 14, RFC 2119, March 1997,
+              <https://www.rfc-editor.org/info/rfc2119>.
+
+   [RFC8174]  Leiba, B., "Ambiguity of Uppercase vs Lowercase in RFC
+              2119 Key Words", BCP 14, RFC 8174, May 2017,
+              <https://www.rfc-editor.org/info/rfc8174>.
+
+   [RFC9110]  Fielding, R., Ed., Nottingham, M., Ed., and J. Reschke,
+              Ed., "HTTP Semantics", STD 97, RFC 9110, June 2022,
+              <https://www.rfc-editor.org/info/rfc9110>.
+
+   [RFC9421]  Backman, A., Ed., Richer, J., Ed., and M. Sporny, "HTTP
+              Message Signatures", RFC 9421, February 2024,
+              <https://www.rfc-editor.org/info/rfc9421>.
+
+10.2.  Informative References
+
+   [CHARTER]  IETF, "Agent Communication Protocols (agentproto), charter
+              01", 2026,
+              <https://datatracker.ietf.org/wg/agentproto/about/>.
+
+   [DCP]      Sefid, "DCP, the Duplex Commerce Protocol, version 1.0",
+              December 2026, <https://github.com/sefiddev/dcp>.
+
+   [I-D.ietf-agentproto-usecases-requirements]
+              Reddy, T., Sarker, Z., and K. Yao, "Agentic AI Use Cases
+              and Requirements", Work in Progress, Internet-Draft,
+
+
+
+NAME                      Expires 30 June 2027                  [Page 7]
+
+Internet-Draft               Reaching Agents               December 2026
+
+
+              draft-ietf-agentproto-usecases-requirements-00, 20
+              November 2026, <https://datatracker.ietf.org/doc/draft-
+              ietf-agentproto-usecases-requirements/>.
+
+   [MCP-EVENTS]
+              Model Context Protocol, "Model Context Protocol: Events
+              Extension (Beta)", 2026,
+              <https://github.com/modelcontextprotocol/ext-events>.
+
+   [RFC7942]  Sheffer, Y. and A. Farrel, "Improving Awareness of Running
+              Code: The Implementation Status Section", BCP 205,
+              RFC 7942, July 2016,
+              <https://www.rfc-editor.org/info/rfc7942>.
+
+   [RFC8030]  Thomson, M., Damaggio, E., and B. Raymor, Ed., "Generic
+              Event Delivery Using HTTP Push", RFC 8030, December 2016,
+              <https://www.rfc-editor.org/info/rfc8030>.
+
+   [RFC8291]  Thomson, M., "Message Encryption for Web Push", RFC 8291,
+              November 2017, <https://www.rfc-editor.org/info/rfc8291>.
+
+Author's Address
+
+   AUTHOR NAME
+   Sefid
+   Email: author@example.com
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+NAME                      Expires 30 June 2027                  [Page 8]

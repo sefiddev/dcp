@@ -19,7 +19,7 @@ Each cell: CPU ms · database queries · bytes · requests.
 
 ## A day of 1.00 million store operations
 
-The mix of Sefid's real calls to Ketab-e Jam (48% search, 12% one product, 38% order status, 2% a checkout); 100 agent identities; 4 operations per conversation; peak hour 2.5 times the average; a vCPU run at 70% at the peak.
+The mix of Sefid's real calls to an online bookshop (48% search, 12% one product, 38% order status, 2% a checkout); 100 agent identities; 4 operations per conversation; peak hour 2.5 times the average; a vCPU run at 70% at the peak.
 
 | | HTTP requests | CPU hours | Bandwidth | vCPUs at the peak hour | Rows the protocol leaves in the database by the day's end |
 |---|---|---|---|---|---|
@@ -30,7 +30,7 @@ The mix of Sefid's real calls to Ketab-e Jam (48% search, 12% one product, 38% o
 
 ## A day of 10.00 million store operations
 
-The mix of Sefid's real calls to Ketab-e Jam (48% search, 12% one product, 38% order status, 2% a checkout); 100 agent identities; 4 operations per conversation; peak hour 2.5 times the average; a vCPU run at 70% at the peak.
+The mix of Sefid's real calls to an online bookshop (48% search, 12% one product, 38% order status, 2% a checkout); 100 agent identities; 4 operations per conversation; peak hour 2.5 times the average; a vCPU run at 70% at the peak.
 
 | | HTTP requests | CPU hours | Bandwidth | vCPUs at the peak hour | Rows the protocol leaves in the database by the day's end |
 |---|---|---|---|---|---|

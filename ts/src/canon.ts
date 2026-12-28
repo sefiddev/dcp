@@ -53,11 +53,13 @@ export function canonical(text: string): string {
  *  integer whose double does not print back as the same digits (9007199254740993), an unpaired UTF-16 surrogate escape.
  *  One pass, no decoding: it runs on every request. Text that is not JSON at all is left to JSON.parse. */
 export function checkJSON(text: string): void {
-  const stack: { obj: boolean; wantKey: boolean; keys: string[] }[] = [];
+  const stack: { obj: boolean; wantKey: boolean; keys: Set<string> }[] = [];
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
-    if (c === 0x7b) stack.push({ obj: true, wantKey: true, keys: [] });
-    else if (c === 0x5b) stack.push({ obj: false, wantKey: false, keys: [] });
+    if (c === 0x7b || c === 0x5b) {
+      if (stack.length >= 64) throw new Error("dcp: JSON nested deeper than 64"); // bug 972
+      stack.push({ obj: c === 0x7b, wantKey: c === 0x7b, keys: new Set() });
+    }
     else if (c === 0x7d || c === 0x5d) stack.pop();
     else if (c === 0x2c) {
       const top = stack[stack.length - 1];
@@ -96,8 +98,8 @@ export function checkJSON(text: string): void {
             return;
           }
         }
-        if (top.keys.includes(key)) throw new Error("dcp: a key twice in one JSON object: " + key);
-        top.keys.push(key);
+        if (top.keys.has(key)) throw new Error("dcp: a key twice in one JSON object: " + key); // a set: linear (bug 971)
+        top.keys.add(key);
         top.wantKey = false;
       }
       i = j;

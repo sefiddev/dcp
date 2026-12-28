@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 )
 
 // UCP's MCP binding (ucp.dev/2026-08-25 services/shopping/mcp.openrpc.json): MCP tools named as UCP's methods, each
@@ -55,9 +56,17 @@ func (b *Bridge) ucpMCP(w http.ResponseWriter, r *http.Request) {
 		rpc(map[string]any{"error": map[string]any{"code": -32700, "message": "parse error"}})
 		return
 	}
+	if strings.HasPrefix(req.Method, "notifications/") || len(req.ID) == 0 {
+		w.WriteHeader(http.StatusAccepted) // a notification gets no answer (JSON-RPC 2.0, bug 4763)
+		return
+	}
 	switch req.Method {
 	case "initialize":
-		rpc(map[string]any{"result": map[string]any{"protocolVersion": "2026-07-28", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "dcp-bridge (UCP over MCP)", "version": "1.0.0"}}})
+		rpc(map[string]any{"result": map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "dcp-bridge (UCP over MCP)", "version": "1.0.0"}}})
+		return
+	case "server/discover": // MCP 2026-07-28 has no initialize: this is how it asks
+		rpc(map[string]any{"result": map[string]any{"resultType": "complete", "supportedVersions": []string{"2026-07-28", "2025-11-25"}, "capabilities": map[string]any{"tools": map[string]any{}},
+			"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": map[string]any{"name": "dcp-bridge (UCP over MCP)", "version": "1.0.0"}}, "ttlMs": 3600_000, "cacheScope": "public"}})
 		return
 	case "tools/list":
 		rpc(map[string]any{"result": map[string]any{"tools": ucpMCPTools}})
@@ -108,7 +117,16 @@ func (b *Bridge) ucpMCP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		list := []any{}
+		if len(in.IDs) == 0 || len(in.IDs) > 20 { // as the REST lookup: 1 to 20 (bugs 4762, 4772)
+			err = errors.Join(ErrInvalid, errors.New("ids: 1 to 20"))
+			break
+		}
+		once := map[string]bool{}
 		for _, id := range in.IDs {
+			if once[id] {
+				continue
+			}
+			once[id] = true
 			if p, e := b.Product(ctx, id); e == nil {
 				list = append(list, ucpProduct(*p))
 			} else if !errors.Is(e, ErrNotFound) {

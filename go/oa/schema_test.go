@@ -117,14 +117,36 @@ func TestSchemasAndSpecExamples(t *testing.T) {
 }
 
 // validate is the part of JSON Schema these schemas use: type, const, enum, required, properties,
-// additionalProperties (a schema), items, minItems, minLength, minimum, pattern and $ref to a sibling file.
+// additionalProperties (a schema or false), minProperties, maxProperties, propertyNames, allOf, items, minItems, maxItems, minLength, maxLength, minimum, pattern
+// and $ref to a sibling file.
+// known are the keywords this validator checks or that only describe; any other is a typo such as "requried",
+// which would pass silently (bug 4021); a keyword it does not check (if, format, oneOf) fails too, until it does
+// (bug 4027)
+var known = map[string]bool{"$schema": true, "$id": true, "$ref": true, "$comment": true, "title": true, "description": true,
+	"type": true, "required": true, "properties": true, "additionalProperties": true, "propertyNames": true,
+	"minProperties": true, "maxProperties": true, "items": true, "minItems": true, "maxItems": true, "uniqueItems": true,
+	"minLength": true, "maxLength": true, "pattern": true, "minimum": true, "enum": true, "const": true,
+	"allOf": true, "examples": true, "default": true, "$defs": true}
+
 func validate(all map[string]map[string]any, s map[string]any, v any, at string) error {
+	for k := range s {
+		if !known[k] {
+			return fmt.Errorf("%s: unknown schema keyword %q", at, k)
+		}
+	}
 	if ref, ok := s["$ref"].(string); ok {
 		next := all[ref]
 		if next == nil {
 			return fmt.Errorf("%s: unknown $ref %s", at, ref)
 		}
 		return validate(all, next, v, at)
+	}
+	for _, sub := range asList(s["allOf"]) {
+		if m, ok := sub.(map[string]any); ok {
+			if err := validate(all, m, v, at); err != nil {
+				return err
+			}
+		}
 	}
 	if c, ok := s["const"]; ok && fmt.Sprint(c) != fmt.Sprint(v) {
 		return fmt.Errorf("%s: must be %v", at, c)
@@ -142,12 +164,25 @@ func validate(all map[string]map[string]any, s map[string]any, v any, at string)
 				return fmt.Errorf("%s: %s is required", at, r)
 			}
 		}
+		if n, ok := s["minProperties"].(float64); ok && float64(len(x)) < n {
+			return fmt.Errorf("%s: at least %v fields", at, n)
+		}
+		if n, ok := s["maxProperties"].(float64); ok && float64(len(x)) > n {
+			return fmt.Errorf("%s: at most %v fields", at, n)
+		}
 		props, _ := s["properties"].(map[string]any)
 		for k, val := range x {
+			if pn, ok := s["propertyNames"].(map[string]any); ok {
+				if err := validate(all, pn, k, at+" key"); err != nil {
+					return err
+				}
+			}
 			if p, ok := props[k].(map[string]any); ok {
 				if err := validate(all, p, val, at+"."+k); err != nil {
 					return err
 				}
+			} else if s["additionalProperties"] == false {
+				return fmt.Errorf("%s: %s is not a known field", at, k)
 			} else if ap, ok := s["additionalProperties"].(map[string]any); ok {
 				if err := validate(all, ap, val, at+"."+k); err != nil {
 					return err
@@ -157,6 +192,19 @@ func validate(all map[string]map[string]any, s map[string]any, v any, at string)
 	case []any:
 		if n, ok := s["minItems"].(float64); ok && float64(len(x)) < n {
 			return fmt.Errorf("%s: at least %v items", at, n)
+		}
+		if n, ok := s["maxItems"].(float64); ok && float64(len(x)) > n {
+			return fmt.Errorf("%s: at most %v items", at, n)
+		}
+		if s["uniqueItems"] == true { // bug 4027
+			seen := map[string]bool{}
+			for _, val := range x {
+				k, _ := json.Marshal(val)
+				if seen[string(k)] {
+					return fmt.Errorf("%s: %s twice", at, k)
+				}
+				seen[string(k)] = true
+			}
 		}
 		if it, ok := s["items"].(map[string]any); ok {
 			for i, val := range x {
@@ -168,6 +216,9 @@ func validate(all map[string]map[string]any, s map[string]any, v any, at string)
 	case string:
 		if n, ok := s["minLength"].(float64); ok && float64(len([]rune(x))) < n {
 			return fmt.Errorf("%s: too short", at)
+		}
+		if n, ok := s["maxLength"].(float64); ok && float64(len([]rune(x))) > n {
+			return fmt.Errorf("%s: too long", at)
 		}
 		if p, ok := s["pattern"].(string); ok && !regexp.MustCompile(p).MatchString(x) {
 			return fmt.Errorf("%s: %q does not match %s", at, x, p)

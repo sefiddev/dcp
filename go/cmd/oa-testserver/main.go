@@ -41,6 +41,13 @@ func main() {
 			{Def: oa.ToolDef{Name: "payment.result"}, Handle: echo},
 			{Def: oa.ToolDef{Name: "notify"}, Handle: echo},
 			{Def: oa.ToolDef{Name: "products.search"}, Meta: oa.ToolMeta{Public: true}, Handle: echo},
+			// asks for a postcode the first time, and says the answer back on the second call (the SDKs' elicitation)
+			{Def: oa.ToolDef{Name: "ask.postcode"}, Handle: func(ctx context.Context, c *oa.Call) (*oa.CallResult, error) {
+				if _, has := c.Inputs["postcode"]; !has {
+					return oa.NeedInput("postcode", "Postcode?", map[string]any{"type": "object", "properties": map[string]any{"postcode": map[string]string{"type": "string"}}}), nil
+				}
+				return oa.Answer(oa.Done("answer@1", map[string]any{"postcode": c.Inputs["postcode"]})), nil
+			}},
 		},
 	}
 	mux := http.NewServeMux()

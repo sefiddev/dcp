@@ -35,7 +35,28 @@ const (
 	PurposeQuote     = "quote"    // the terms a business will charge (spec §9.3)
 )
 
-var b64 = base64.RawURLEncoding
+var b64 = strictB64{}
+
+// strictB64 is base64url without padding that takes one spelling only: the one it writes. A newline, padding or
+// non-zero trailing bits would give the same bytes under another string, and a nonce, a ticket or a key compared or
+// remembered as a string could then be used twice (bug 358).
+type strictB64 struct{}
+
+func (strictB64) EncodeToString(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+
+func (strictB64) DecodeString(s string) ([]byte, error) { return DecodeB64(s) }
+
+// DecodeB64 decodes base64url without padding and refuses any spelling but the canonical one.
+func DecodeB64(s string) ([]byte, error) {
+	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	if err != nil {
+		return nil, err
+	}
+	if base64.RawURLEncoding.EncodeToString(b) != s {
+		return nil, errors.New("open action: base64url not canonical")
+	}
+	return b, nil
+}
 
 // Identity is a party's signing key: always Ed25519, and ML-DSA-65 when it is hybrid.
 type Identity struct {

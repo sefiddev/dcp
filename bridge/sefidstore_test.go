@@ -14,7 +14,7 @@ import (
 	"github.com/sefiddev/dcp/go/oacrypto"
 )
 
-// A store in Sefid's store profile, the shape Ketabjam answered on 2026-12-11 (bridgeprobe): plain prices in toman
+// A store in Sefid's store profile, the shape an online bookshop answered on 2026-12-11 (bridgeprobe): plain prices in toman
 // with the currency on the cart, {"products": [...]} from products.get, «name» on cart lines, {"fields"} for an
 // address, {"orderId", "payUrl"} from checkout.start, {"ok", "identity"} from signin.verify, phone sign-in only.
 // Fails before profile.go: every price came back 0 with no currency, products.get found nothing.
@@ -119,7 +119,7 @@ func TestSefidStoreProfile(t *testing.T) {
 	pub := http.NewServeMux()
 	front := httptest.NewServer(pub)
 	defer front.Close()
-	b := &Bridge{Client: &oa.Client{Identity: agentID, AgentURL: agentURL, PQ: "required", Pins: &oa.MemoryPins{}, HTTP: store.Client()}, Store: store.URL + oa.WellKnown, Base: front.URL + "/b"}
+	b := &Bridge{Client: &oa.Client{Identity: agentID, AgentURL: agentURL, PQ: "required", Pins: &oa.MemoryPins{}, HTTP: store.Client()}, Store: store.URL + oa.WellKnown, Base: front.URL + "/b", PollEvery: -1}
 	pub.Handle("/b/", http.StripPrefix("/b", b.Handler()))
 	w := &world{bridge: b, srv: front}
 	ctx := context.Background()

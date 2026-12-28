@@ -107,7 +107,7 @@ func serve(args []string) {
 	dcp := newDCP(st, origin(portDCP), agentDCP, "")
 	draft := newDCP(st, origin(portDraft), agentDCP, "draft")
 
-	// the store's own DCP client, for orders.update on the agent (two ways, §3.1)
+	// the store's own DCP client, for order.status on the agent (two ways, §3.1)
 	dcpClient := &oa.Client{Identity: dcp.bizID, AgentURL: origin(portDCP) + oa.WellKnown, PQ: "required", Pins: &oa.MemoryPins{}, HTTP: hc}
 	n := &notifier{st: st, hc: hc, agent: agentOrigin, dcpClient: dcpClient}
 
@@ -149,7 +149,7 @@ func serve(args []string) {
 			}
 		case "dcp-listen": // to an agent with no endpoint, down its own session (§13.5)
 			var res *oa.CallResult
-			res, err = dcp.business.Tell(ctx, agentDCP+oa.WellKnown, "orders.update", o)
+			res, err = dcp.business.Tell(ctx, agentDCP+oa.WellKnown, "order.status", o)
 			if err == nil && (res.StructuredContent == nil || res.StructuredContent.Status != oa.StatusDone) {
 				err = fmt.Errorf("listen: not done")
 			}

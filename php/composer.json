@@ -7,7 +7,9 @@
     "php": ">=7.4",
     "ext-sodium": "*",
     "ext-openssl": "*",
-    "ext-json": "*"
+    "ext-json": "*",
+    "ext-mbstring": "*",
+    "ext-ctype": "*"
   },
   "suggest": {
     "paragonie/pqcrypto_compat": "^0.3.5, for the post-quantum half on PHP 8.1 or later"
@@ -20,6 +22,7 @@
       "src/Canon.php",
       "src/Crypto.php",
       "src/Server.php",
+      "src/OwnTools.php",
       "src/Client.php",
       "src/Sig.php"
     ]

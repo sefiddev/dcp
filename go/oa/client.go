@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +25,15 @@ type Pins interface {
 	Pin(site string) (oacrypto.PublicIdentity, bool)
 	Keep(site string, key oacrypto.PublicIdentity)
 }
+
+// PinReader is a Pins whose store can fail. A key that could not be read is not a key never seen: nobody is trusted
+// anew because a store stands still.
+type PinReader interface {
+	ReadPin(site string) (key oacrypto.PublicIdentity, known bool, err error)
+}
+
+// ErrPins says that the kept keys cannot be read now, so no business can be known.
+var ErrPins = errors.New("open action: the kept keys cannot be read now")
 
 // MemoryPins is an in-process Pins.
 type MemoryPins struct {
@@ -64,7 +75,8 @@ type Client struct {
 	sites    map[string]*Site
 	nextID   atomic.Int64
 	sessions map[string]*oacrypto.Session
-	tickets  map[string]string // each site's session ticket, when it gave one (§4.8)
+	tickets  map[string]string    // each site's session ticket, when it gave one (§4.8)
+	issued   map[string]time.Time // the newest issued accepted per site: an older document is refused
 	claims   map[string]signedClaims
 	safe     *http.Client    // the §3.2 client, made once when HTTP is nil
 	unsigned map[string]bool // sites whose standard road did not hold: back on the sealed session
@@ -130,7 +142,8 @@ type Site struct {
 	Doc      *Document
 	Endpoint *url.URL
 	Fetched  time.Time
-	ETag     string // the document's ETag, asked back with If-None-Match on the hourly refresh (decision 0251)
+	ETag     string    // the document's ETag, asked back with If-None-Match on the hourly refresh (decision 0251)
+	Verified time.Time // when the document was last read whole and verified (a 304 does not move it)
 }
 
 func (c *Client) now() time.Time {
@@ -172,15 +185,26 @@ func (c *Client) Discover(ctx context.Context, docURL string) (*Site, error) {
 	if err != nil {
 		return nil, err
 	}
-	if had && prev.ETag != "" {
+	// a 304 is believed for a day after the last whole read; then the document is read and verified again, so an
+	// origin that answers 304 forever cannot keep an old document alive (bug 1472)
+	revalidate := had && prev.ETag != "" && c.now().Sub(prev.Verified) < 24*time.Hour
+	if revalidate {
 		req.Header.Set("If-None-Match", prev.ETag)
 	}
 	resp, err := c.http().Do(req)
 	if err != nil {
+		if stale := c.grace(docURL, prev, had); stale != nil {
+			return stale, nil
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotModified && had && prev.ETag != "" {
+	if (resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests) && had {
+		if stale := c.grace(docURL, prev, had); stale != nil {
+			return stale, nil
+		}
+	}
+	if resp.StatusCode == http.StatusNotModified && revalidate {
 		// the same signed document: already verified against the pin, so only its time moves
 		s := *prev
 		s.Fetched = c.now()
@@ -197,10 +221,10 @@ func (c *Client) Discover(ctx context.Context, docURL string) (*Site, error) {
 		return nil, err
 	}
 	var pinned *oacrypto.PublicIdentity
-	if c.Pins != nil {
-		if k, ok := c.Pins.Pin(docURL); ok {
-			pinned = &k
-		}
+	if k, known, err := c.pin(docURL); err != nil {
+		return nil, err
+	} else if known {
+		pinned = &k
 	}
 	doc, err := VerifyDocument(body, pinned)
 	if err != nil {
@@ -209,16 +233,30 @@ func (c *Client) Discover(ctx context.Context, docURL string) (*Site, error) {
 		}
 		return nil, err
 	}
+	if err := c.checkFresh(docURL, doc); err != nil {
+		return nil, err
+	}
 	ep, err := url.Parse(doc.Endpoint)
 	if err != nil || ep.Host == "" {
 		return nil, errors.New("open action: discovery has no endpoint")
+	}
+	// §3.2, §4.0: the endpoint is a URL the business chose; it is HTTPS, never a local service unless the document
+	// itself came from this machine (a developer's own store)
+	if a, aerr := netip.ParseAddr(strings.Trim(ep.Hostname(), "[]")); aerr == nil && SpecialAddr(a) && !isLocalName(ep.Hostname()) {
+		return nil, errors.New("open action: the discovery endpoint is a special-use address")
+	}
+	if CheckFetchURL(ep.String()) != nil {
+		return nil, errors.New("open action: the discovery endpoint is not a safe HTTPS URL")
+	}
+	if du, _ := url.Parse(docURL); isLocalName(ep.Hostname()) && (du == nil || !isLocalName(du.Hostname())) {
+		return nil, errors.New("open action: a public business's endpoint points to this machine")
 	}
 	if c.Pins != nil {
 		if k, err := doc.SignKey(); err == nil {
 			c.Pins.Keep(docURL, k)
 		}
 	}
-	s := &Site{URL: docURL, Doc: doc, Endpoint: ep, Fetched: c.now(), ETag: resp.Header.Get("ETag")}
+	s := &Site{URL: docURL, Doc: doc, Endpoint: ep, Fetched: c.now(), Verified: c.now(), ETag: resp.Header.Get("ETag")}
 	c.mu.Lock()
 	if c.sites == nil {
 		c.sites = map[string]*Site{}
@@ -261,7 +299,8 @@ func (c *Client) session(ctx context.Context, s *Site, fresh bool) (*oacrypto.Se
 		return nil, err
 	}
 	var ans oacrypto.OpenAnswer
-	if err := c.plain(ctx, s, "oa/session.open", p.Request(), &ans); err != nil {
+	ticket, err := c.plainTicket(ctx, s, "oa/session.open", p.Request(), &ans)
+	if err != nil {
 		c.dropSite(s.URL) // the document may be old (a key rotated); the next call reads it again
 		return nil, err
 	}
@@ -273,12 +312,7 @@ func (c *Client) session(ctx context.Context, s *Site, fresh bool) (*oacrypto.Se
 		c.dropSite(s.URL)
 		return nil, err
 	}
-	c.mu.Lock()
-	if c.sessions == nil {
-		c.sessions = map[string]*oacrypto.Session{}
-	}
-	c.sessions[s.URL] = sess
-	c.mu.Unlock()
+	c.keepSession(s.URL, sess, ticket)
 	return sess, nil
 }
 
@@ -360,13 +394,24 @@ func (c *Client) post(ctx context.Context, s *Site, body []byte, header http.Hea
 
 // plain sends one unsealed message (discovery, the handshake, public tools).
 func (c *Client) plain(ctx context.Context, s *Site, method string, params, out any) error {
+	_, err := c.plainTicket(ctx, s, method, params, out)
+	return err
+}
+
+// plainTicket is plain, and gives a handshake answer's OA-Ticket. The caller keeps it only with the session it
+// verified, in one step: a ticket from an answer that failed, or from another handshake, never goes with this session
+// (bugs 1062, 1063, 1145, 1146).
+func (c *Client) plainTicket(ctx context.Context, s *Site, method string, params, out any) (string, error) {
 	body, err := c.request(method, params)
 	if err != nil {
-		return err
+		return "", err
 	}
 	h := http.Header{"Content-Type": {"application/json"}, "Accept": {"application/json, text/event-stream"}, "Mcp-Method": {method}}
 	if pm, ok := params.(CallParams); ok && method == "tools/call" {
 		h.Set("Mcp-Name", headerValue(pm.Name))
+	}
+	if ep, ok := params.(EventPoll); ok {
+		h.Set("Mcp-Name", headerValue(ep.Name))
 	}
 	handshake := method == "oa/session.open" || method == "dcp/hello"
 	if handshake {
@@ -374,17 +419,22 @@ func (c *Client) plain(ctx context.Context, s *Site, method string, params, out 
 	}
 	hr, resp, err := c.post(ctx, s, body, h)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if handshake {
-		c.mu.Lock()
-		if c.tickets == nil {
-			c.tickets = map[string]string{}
-		}
-		c.tickets[s.URL] = hr.Header.Get("OA-Ticket") // empty: the business keeps the session itself
-		c.mu.Unlock()
+	return hr.Header.Get("OA-Ticket"), decode(resp, out) // empty ticket: the business keeps the session itself
+}
+
+// keepSession stores a verified session and its ticket together.
+func (c *Client) keepSession(site string, sess *oacrypto.Session, ticket string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sessions == nil {
+		c.sessions = map[string]*oacrypto.Session{}
 	}
-	return decode(resp, out)
+	if c.tickets == nil {
+		c.tickets = map[string]string{}
+	}
+	c.sessions[site], c.tickets[site] = sess, ticket
 }
 
 // sealed sends one sealed message, opening a session first, and once more on a fresh session when the business
@@ -478,6 +528,14 @@ type CallOptions struct {
 
 // Call calls a tool and gives its result: an envelope, or the missing-input form.
 func (c *Client) Call(ctx context.Context, s *Site, tool string, args any, o CallOptions) (*CallResult, error) {
+	if args != nil {
+		if _, ok := args.(json.RawMessage); !ok {
+			if _, err := json.Marshal(args); err != nil {
+				// never the tool with {} instead: a tool with defaults would act on terms nobody chose (bug 817)
+				return nil, fmt.Errorf("oa: the arguments of %s are not JSON: %w", tool, err)
+			}
+		}
+	}
 	p := CallParams{Name: tool, Arguments: raw(args), InputResponses: o.Inputs, RequestState: o.State, Meta: map[string]json.RawMessage{}}
 	if p.Arguments == nil {
 		p.Arguments = json.RawMessage(`{}`)
@@ -491,7 +549,8 @@ func (c *Client) Call(ctx context.Context, s *Site, tool string, args any, o Cal
 	if o.IdempotencyKey != "" {
 		p.Meta[MetaIdempotency] = raw(o.IdempotencyKey)
 	}
-	early := o.Read || o.IdempotencyKey != ""
+	// never with a person's identity: the early flight has no forward secrecy (§13.1, bug 1581)
+	early := (o.Read || o.IdempotencyKey != "") && o.Identity == nil
 	var res CallResult
 	var err error
 	if o.Identity == nil {
@@ -564,6 +623,12 @@ func (c *Client) PublicTools(ctx context.Context, s *Site) (ToolList, error) {
 	return l, c.plain(ctx, s, "tools/list", map[string]any{}, &l)
 }
 
+// PollEvents reads a site's news the way any MCP Events client does: plain, with no key of its own (spec §15.3).
+func (c *Client) PollEvents(ctx context.Context, s *Site, p EventPoll) (EventPage, error) {
+	var page EventPage
+	return page, c.plain(ctx, s, "events/poll", p, &page)
+}
+
 // Resources lists a site's knowledge.
 func (c *Client) Resources(ctx context.Context, s *Site, cursor string) (ResourceList, error) {
 	var l ResourceList
@@ -589,6 +654,8 @@ func (c *Client) Changes(ctx context.Context, s *Site, cursor string, limit int)
 func (c *Client) dropSite(siteURL string) {
 	c.mu.Lock()
 	delete(c.sites, siteURL)
+	delete(c.sessions, siteURL) // a session opened under the document being dropped goes with it (bug 1474)
+	delete(c.tickets, siteURL)
 	c.mu.Unlock()
 }
 
@@ -633,4 +700,54 @@ func (c *Client) signedSend(ctx context.Context, s *Site, method string, body []
 		return err
 	}
 	return decode(rb, out)
+}
+
+// grace keeps a site whose refresh failed for a moment (no answer, 5xx, 429) on its last verified document for up to a
+// day after that document was read, so a short outage does not stop every call (bugs 1486, 1491).
+func (c *Client) grace(docURL string, prev *Site, had bool) *Site {
+	if !had || c.now().Sub(prev.Verified) >= 24*time.Hour {
+		return nil
+	}
+	s := *prev
+	s.Fetched = c.now().Add(-time.Hour + time.Minute) // asked again in a minute
+	c.mu.Lock()
+	c.sites[docURL] = &s
+	c.mu.Unlock()
+	return &s
+}
+
+// checkFresh refuses a document that cannot be the business's current one (§3.3, 2026-12-21): issued not RFC 3339 or
+// more than 10 minutes ahead (bug 1482); older than one this client already accepted for the site, so an old
+// document with a retired endpoint or key is not served back (bugs 1476, 1489); a rotation more than 30 days old
+// (bug 1476); a key id empty or used twice (bug 1477).
+func (c *Client) checkFresh(docURL string, doc *Document) error {
+	at, err := time.Parse(time.RFC3339, doc.Issued)
+	if err != nil {
+		return errors.New("open action: discovery issued is not RFC 3339")
+	}
+	if at.Sub(c.now()) > 10*time.Minute {
+		return errors.New("open action: discovery issued is in the future")
+	}
+	if doc.Rotation != nil && c.now().Sub(at) > 30*24*time.Hour {
+		return errors.New("open action: a key rotation more than 30 days old")
+	}
+	for _, list := range [][]Key{doc.Keys.Sign, doc.Keys.KEM} {
+		seen := map[string]bool{}
+		for _, k := range list {
+			if k.KID == "" || seen[k.KID] {
+				return errors.New("open action: discovery key ids must be unique and not empty")
+			}
+			seen[k.KID] = true
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if last, ok := c.issued[docURL]; ok && at.Before(last) {
+		return errors.New("open action: discovery older than one already seen")
+	}
+	if c.issued == nil {
+		c.issued = map[string]time.Time{}
+	}
+	c.issued[docURL] = at
+	return nil
 }

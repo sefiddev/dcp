@@ -13,6 +13,9 @@ import (
 // one object, an integer outside ±(2^53 − 1) (JavaScript rounds it, Go and PHP do not), an unpaired UTF-16 surrogate
 // escape (one parser keeps it, another replaces it), and bytes that are not UTF-8. Signatures cover canonical JSON that
 // each SDK rebuilds from what it parsed; these are the cases where the rebuilt bytes, or the meaning, could differ.
+// MaxDepth is how deep objects and arrays may nest.
+const MaxDepth = 64
+
 func CheckJSON(raw []byte) error {
 	if !utf8.Valid(raw) {
 		return errors.New("oacrypto: JSON is not UTF-8")
@@ -23,7 +26,8 @@ func CheckJSON(raw []byte) error {
 	type container struct {
 		obj     bool
 		wantKey bool
-		from    int // index into keys where this object's keys begin
+		from    int                 // index into keys where this object's keys begin
+		set     map[string]struct{} // past 32 keys, a set: one object of 100 000 keys stays linear (bug 971)
 	}
 	type span struct{ a, b int }
 	var stackArr [16]container
@@ -39,10 +43,11 @@ func CheckJSON(raw []byte) error {
 	for i := 0; i < len(raw); i++ {
 		c := raw[i]
 		switch {
-		case c == '{':
-			stack = append(stack, container{obj: true, wantKey: true, from: len(keys)})
-		case c == '[':
-			stack = append(stack, container{})
+		case c == '{' || c == '[':
+			if len(stack) >= MaxDepth {
+				return errors.New("oacrypto: JSON nested deeper than 64") // refused before the decoder builds it (bug 972)
+			}
+			stack = append(stack, container{obj: c == '{', wantKey: c == '{', from: len(keys)})
 		case c == '}' || c == ']':
 			if n := len(stack); n > 0 {
 				if stack[n-1].obj {
@@ -69,12 +74,26 @@ func CheckJSON(raw []byte) error {
 					k = span{-len(decoded), 0}
 				}
 				kb := keyBytes(k)
-				for _, other := range keys[stack[n-1].from:] {
-					if bytes.Equal(keyBytes(other), kb) {
+				top := &stack[n-1]
+				if top.set != nil {
+					if _, dup := top.set[string(kb)]; dup {
 						return errors.New("oacrypto: a key twice in one JSON object: " + string(kb))
 					}
+					top.set[string(kb)] = struct{}{}
+				} else {
+					for _, other := range keys[top.from:] {
+						if bytes.Equal(keyBytes(other), kb) {
+							return errors.New("oacrypto: a key twice in one JSON object: " + string(kb))
+						}
+					}
+					keys = append(keys, k)
+					if len(keys)-top.from >= 32 {
+						top.set = make(map[string]struct{}, 64)
+						for _, other := range keys[top.from:] {
+							top.set[string(keyBytes(other))] = struct{}{}
+						}
+					}
 				}
-				keys = append(keys, k)
 				stack[n-1].wantKey = false
 			}
 			i = end

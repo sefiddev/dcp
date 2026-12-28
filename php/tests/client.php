@@ -44,6 +44,11 @@ $c2 = new Client(array('identity' => $me, 'agentURL' => $myURL, 'http' => $http,
     'sessionGet' => function ($u) use (&$sessions) { return $sessions[$u] ?? null; }, 'sessionPut' => function ($u, $st) {}));
 $r = $c2->call($doc, 'notify', array('title' => 'دوباره'));
 $check(($r['structuredContent']['data']['args']['title'] ?? '') === 'دوباره', 'a stored session in a new process');
+// an input_required answer goes back with the person's answer (inputResponses)
+$r = $c->call($doc, 'ask.postcode', array());
+$check(($r['resultType'] ?? '') === 'input_required', 'ask.postcode asks: ' . json_encode($r));
+$r = $c->call($doc, 'ask.postcode', array(), array(), array('postcode' => array('action' => 'accept', 'content' => array('postcode' => '12345'))));
+$check(($r['structuredContent']['status'] ?? '') === 'done' && strpos(json_encode($r['structuredContent']['data']), '12345') !== false, 'the answer reached the tool: ' . json_encode($r));
 try { (new Client(array('identity' => Identity::generate(true), 'agentURL' => 'https://evil.example/x.json', 'http' => $http, 'pinGet' => function () { return null; }, 'pinSet' => function () {})))->call($doc, 'notify', array()); $check(false, 'unknown agent got in'); } catch (Throwable $e) { $check(strpos($e->getMessage(), '-32012') !== false, 'unknown agent refused: ' . $e->getMessage()); }
 proc_terminate($proc);
 echo $fail ? "php client: $fail of $n failed\n" : "php client: $n of $n\n";

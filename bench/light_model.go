@@ -8,7 +8,7 @@ import (
 
 // The day, built from the measured unit costs (lightUnit). Not a million requests sent: a million priced.
 //
-// The work of a day is store operations by agents, in the mix Sefid's agent really asked of Ketab-e Jam over two days
+// The work of a day is store operations by agents, in the mix Sefid's agent really asked of an online bookshop over two days
 // (core's log, 2026-12-10 to 2026-12-12: 49 searches, 12 product reads, 39 order look-ups, 2 carts): 48% search, 12%
 // one product, 38% order status, 2% a checkout made ready to pay. Each protocol turns the same work into its own
 // HTTP requests. Around the work: each agent identity fetches the store's document once a day and refreshes it hourly
@@ -198,7 +198,7 @@ func lightReport(d *lightDriver, costs map[string][]lightCost) string {
 	fmt.Fprintf(&b, "%s.\n\n", strings.Join(parts, ", "))
 	// the day
 	for _, ops := range []float64{1e6, 1e7} {
-		fmt.Fprintf(&b, "## A day of %s store operations\n\nThe mix of Sefid's real calls to Ketab-e Jam (48%% search, 12%% one product, 38%% order status, 2%% a checkout); %d agent identities; %.0f operations per conversation; peak hour %.1f times the average; a vCPU run at %.0f%% at the peak.\n\n", lbig(ops), int(lightAgents), lightOpsPerConv, lightPeak, lightBusy*100)
+		fmt.Fprintf(&b, "## A day of %s store operations\n\nThe mix of Sefid's real calls to an online bookshop (48%% search, 12%% one product, 38%% order status, 2%% a checkout); %d agent identities; %.0f operations per conversation; peak hour %.1f times the average; a vCPU run at %.0f%% at the peak.\n\n", lbig(ops), int(lightAgents), lightOpsPerConv, lightPeak, lightBusy*100)
 		fmt.Fprintf(&b, "| | HTTP requests | CPU hours | Bandwidth | vCPUs at the peak hour | Rows the protocol leaves in the database by the day's end |\n|---|---|---|---|---|---|\n")
 		for _, p := range lightProtos {
 			x := p.day(u, ops)

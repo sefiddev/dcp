@@ -72,7 +72,13 @@ func (s *Server) AgentCan(ctx context.Context, c *Call, what string) bool {
 		return false
 	}
 	a, err := s.Agents.Agent(ctx, c.Agent)
-	return err == nil && slices.Contains(a.Interventions, what)
+	if err != nil {
+		return false
+	}
+	if a.Interventions == nil {
+		return what == "continue" // §3.4: no list is v1 behaviour, a business assumes continue only
+	}
+	return slices.Contains(a.Interventions, what)
 }
 
 // Agents finds an agent by its discovery URL: pinned in config, or fetched and pinned on first contact.
@@ -153,6 +159,11 @@ type Server struct {
 	// GuardReads remembers every sealed message's nonce, reads too: DCP's rule before 2026-12-12 (§4.5 now lets reads
 	// go unremembered); for a business that wants it, and for measuring the difference
 	GuardReads bool
+	// ProofKey (§4.7.2, 2026-12-20): the business's own secret for sign-in proofs. With it, signin.verify answers carry
+	// a proof (IssueProof) the agent puts in its identity, and every identity is marked Proven or not; RequireProof
+	// then refuses one that is not, so an accepted agent cannot name a person this business never signed in
+	ProofKey     []byte
+	RequireProof bool
 	// TicketKeys holds the random hourly ticket keys (§4.8), shared by every instance of this business: one record per
 	// hour, never one per agent. Nil keeps them in this process (one instance; a restart makes agents shake hands
 	// again once); several instances give the same store (Redis SET NX, a table row per hour).
@@ -165,7 +176,10 @@ type Server struct {
 	Tools     []Tool
 	Knowledge Knowledge
 	Feed      Feed
-	Version   string
+	// Events answers MCP's own Events extension (events/list and events/poll) from this business's news, so an agent
+	// that speaks MCP Events and has never heard of DCP is told too (§15.3); nil leaves the extension undeclared
+	Events  Events
+	Version string
 	// Path is the endpoint's public path, which sealed messages are bound to, when a proxy in front rewrites it
 	// (default: the request's own path).
 	Path string
@@ -217,6 +231,11 @@ func (s *Server) kept() Kept {
 
 func (s *Server) setup() {
 	s.once.Do(func() {
+		if s.Identity == nil {
+			// a server with no signing key cannot publish a document: say so on every request, never an empty 200
+			s.docErr = errors.New("open action: the server has no Identity (signing key)")
+			return
+		}
 		if s.Identity != nil && s.full() {
 			keys := s.TicketKeys
 			if keys == nil {
@@ -276,6 +295,7 @@ func (s *Server) ServeDiscovery(w http.ResponseWriter, r *http.Request) {
 	}
 	tag := DocETag(body)
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Access-Control-Allow-Origin", "*") // a signed public document: any page may read it (bug 152)
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.Header().Set("ETag", tag)
 	if r != nil && ETagMatch(r.Header.Get("If-None-Match"), tag) {
@@ -302,9 +322,29 @@ func ETagMatch(header, tag string) bool {
 	return false
 }
 
+// CORSAllow and CORSExpose are the headers an allowed browser origin may send and read (§4, 2026-12-20).
+const (
+	CORSAllow  = "Content-Type, MCP-Protocol-Version, Mcp-Method, Mcp-Name, OA-Session, OA-Nonce, OA-Time, OA-Ticket, Signature, Signature-Input, Signature-Agent"
+	CORSExpose = "OA-Session, OA-Nonce, OA-Time, OA-Ticket, OA-Tickets"
+)
+
 // ServeHTTP is the endpoint: plain JSON-RPC for discovery, the handshake and public tools; sealed for the rest.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.setup()
+	if o := r.Header.Get("Origin"); o != "" && slices.Contains(s.AllowOrigins, o) {
+		// an allowed browser origin can read the answer and send DCP's own headers (CORS, bugs 152 and 153)
+		h := w.Header()
+		h.Set("Access-Control-Allow-Origin", o)
+		h.Add("Vary", "Origin")
+		h.Set("Access-Control-Expose-Headers", CORSExpose)
+		if r.Method == http.MethodOptions {
+			h.Set("Access-Control-Allow-Methods", "POST")
+			h.Set("Access-Control-Allow-Headers", CORSAllow)
+			h.Set("Access-Control-Max-Age", "600")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -332,9 +372,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var probe struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
 		}
-		if json.Unmarshal(body, &probe) == nil && len(probe.ID) == 0 && strings.HasPrefix(probe.Method, "notifications/") {
+		perr := json.Unmarshal(body, &probe)
+		if perr == nil && len(probe.ID) == 0 && strings.HasPrefix(probe.Method, "notifications/") {
 			w.WriteHeader(http.StatusAccepted) // a notification has no answer
+			return
+		}
+		// MCP's standard header names the method a proxy routes by; one that differs from the body is refused, so
+		// what a gateway checked is what runs (bug 2765)
+		// MCP Events asks for Mcp-Name on events/poll, equal to the event's name in the body
+		if perr == nil && s.Events != nil && probe.Method == "events/poll" && r.Header.Get("Mcp-Name") != headerValue(probe.Params.Name) {
+			b, _ := json.Marshal(rpcErr(probe.ID, CodeHeaderMismatch, "Mcp-Name does not match the body"))
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write(b)
+			return
+		}
+		if h := r.Header.Get("Mcp-Method"); perr == nil && h != "" && h != probe.Method {
+			b, _ := json.Marshal(rpcErr(probe.ID, CodeHeaderMismatch, "Mcp-Method does not match the body"))
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write(b)
 			return
 		}
 		var ticketOut string
@@ -468,6 +531,9 @@ func writeJSON(w http.ResponseWriter, v any) {
 }
 
 func rpcErr(id json.RawMessage, code int, msg string) *Response {
+	if len(id) == 0 {
+		id = json.RawMessage("null") // JSON-RPC 2.0 §5: an error whose request id is unknown says "id": null (bug 2082)
+	}
 	return &Response{JSONRPC: "2.0", ID: id, Error: &RPCError{Code: code, Message: msg}}
 }
 
@@ -480,7 +546,7 @@ func ok(id json.RawMessage, v any) *Response {
 }
 
 // mcpMethods are MCP's own; each request of them carries the protocol version and the client's capabilities in _meta.
-var mcpMethods = map[string]bool{"server/discover": true, "tools/list": true, "tools/call": true, "resources/list": true, "resources/read": true}
+var mcpMethods = map[string]bool{"server/discover": true, "tools/list": true, "tools/call": true, "resources/list": true, "resources/read": true, "events/list": true, "events/poll": true}
 
 // checkMeta applies MCP 2026-07-28's per-request rules (basic/versioning, streamable-http).
 func checkMeta(req Request, header string) *Response {
@@ -576,6 +642,11 @@ func (s *Server) handle(ctx context.Context, body []byte, authed bool, agent, he
 			return rpcErr(req.ID, CodeNoMethod, "no knowledge")
 		}
 		return s.resources(ctx, req, agent)
+	case "events/list", "events/poll":
+		if s.Events == nil {
+			return rpcErr(req.ID, CodeNoMethod, "method not found")
+		}
+		return s.events(ctx, req, agent)
 	case "oa/changes":
 		if s.Feed == nil {
 			return rpcErr(req.ID, CodeNoMethod, "no change feed")
@@ -619,6 +690,9 @@ func (s *Server) extensions() map[string]any {
 	x := map[string]any{Extension: map[string]any{"version": "1", "identityRef": !s.draft(), "profiles": s.Doc.Profiles, "pq": s.Doc.PQ, "changes": s.Feed != nil}}
 	if s.full() {
 		x[ExtensionDCP] = map[string]any{"version": "1.0", "hello": true, "idempotency": true, "pipeline": true, "receipts": true, "listen": true, "tickets": s.tickets != nil}
+	}
+	if s.Events != nil {
+		x[ExtensionEvents] = map[string]any{}
 	}
 	return x
 }
@@ -743,13 +817,22 @@ func (s *Server) call(ctx context.Context, req Request, sealed bool, agent strin
 			}
 		}
 	}
+	if c.Identity != nil && len(s.ProofKey) > 0 {
+		cl := *c.Identity // a held identity is shared: mark a copy
+		cl.Proven = CheckProof(s.ProofKey, agent, cl, s.now())
+		c.Identity = &cl
+		if s.RequireProof && !cl.Proven {
+			return ok(req.ID, Answer(Needs(ReasonSignin, "Sign in at this business first.", nil)))
+		}
+	}
 	if t.Meta.Signin == "yes" && c.Identity == nil {
 		return ok(req.ID, Answer(Needs(ReasonSignin, "Sign in first.", nil)))
 	}
 	if t.Meta.MaxAge > 0 && c.Identity != nil && s.now().Unix()-c.Identity.IAT > int64(t.Meta.MaxAge) {
 		return ok(req.ID, Answer(Needs(ReasonSignin, "Sign in again for this step.", map[string]int{"maxAge": t.Meta.MaxAge})))
 	}
-	if t.Meta.Scope != "" && c.Identity != nil && len(c.Identity.Scope) > 0 && !slices.Contains(c.Identity.Scope, t.Meta.Scope) {
+	// absent scope allows every step (v1); a present one, even empty, limits (bug 1638)
+	if t.Meta.Scope != "" && c.Identity != nil && c.Identity.Scope != nil && !slices.Contains(c.Identity.Scope, t.Meta.Scope) {
 		// §9.4: the person let this agent do less than this; the agent asks them, it never widens the scope itself
 		return ok(req.ID, Answer(Needs(ReasonScope, "The person has not allowed this step for this agent.", map[string]string{"scope": t.Meta.Scope})))
 	}
@@ -757,6 +840,9 @@ func (s *Server) call(ctx context.Context, req Request, sealed bool, agent strin
 	var res *CallResult
 	var err error
 	key := idempotencyKey(p.Meta)
+	if key == "\x00" {
+		return rpcErr(req.ID, CodeInvalidParams, "an idempotency key is at most 128 bytes")
+	}
 	if key == "" && t.Meta.Key == "required" && sealed && s.full() {
 		// §13.2: a call that places an order, makes a payment link or changes an address is taken only with a key, so
 		// a retry after a lost answer can never do it twice
@@ -766,7 +852,14 @@ func (s *Server) call(ctx context.Context, req Request, sealed bool, agent strin
 	if key != "" && sealed && s.full() {
 		// the same key is the same call: it runs once, and a retry gets the first answer (§13.2)
 		var out keyedOutcome
-		res, out, err = s.keyedOnce(ctx, agent+"\x00"+key, argsHash(p.Name, c.Args), run)
+		// the person is part of the call: one key used for two people is a conflict, never one's answer to the
+		// other (bug 2278)
+		h := argsHash(p.Name, c.Args)
+		// told by who they are, not by the identity's bytes: a retry signs a new one, or sends a reference
+		if id := c.Identity; id != nil {
+			h = sha256.Sum256(append(h[:], raw([]string{id.Sub, id.Phone, id.Email})...))
+		}
+		res, out, err = s.keyedOnce(ctx, agent+"\x00"+key, h, run)
 		switch out {
 		case keyedConflict:
 			return rpcErr(req.ID, CodeIdempotencyConflict, "this idempotency key was used with another request")
@@ -789,7 +882,9 @@ func (s *Server) call(ctx context.Context, req Request, sealed bool, agent strin
 	}
 	if err != nil {
 		s.log().Error("open action: tool failed", "tool", p.Name, "err", err)
-		return ok(req.ID, Answer(Refused(ReasonBusy, "The shop did not answer; try again in a moment.")))
+		b := Refused(ReasonBusy, "The shop did not answer; try again in a moment.")
+		b.Reason.RetryAfter = 5 // as the TypeScript and PHP servers say (bug 2007)
+		return ok(req.ID, Answer(b))
 	}
 	if res.StructuredContent != nil && len(res.Content) == 0 {
 		res.Content = []Content{{Type: "text", Text: res.StructuredContent.Text()}}
@@ -902,7 +997,7 @@ func (s *Server) readOnly(plain []byte) bool {
 	}
 	read := func(name string) bool { t := s.byName[name]; return t != nil && t.Meta.Read }
 	switch req.Method {
-	case "tools/list", "resources/list", "resources/read", "ping":
+	case "tools/list", "resources/list", "resources/read", "ping", "events/list", "events/poll":
 		return true
 	case "tools/call":
 		return read(req.Params.Name)

@@ -6,8 +6,8 @@
   "type": {"type": "string"},
   "data": {},
   "reason": {"type": "object", "required": ["code"],
-   "properties": {"code": {"type": "string", "minLength": 1}, "text": {"type": "string"}, "lang": {"type": "string"}, "field": {"type": "string"},
-    "retryAfter": {"type": "integer", "minimum": 0}, "continue": {"type": "string", "pattern": "^https://"},
+   "properties": {"code": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"}, "text": {"type": "string"}, "lang": {"type": "string"}, "field": {"type": "string"},
+    "retryAfter": {"type": "integer", "minimum": 0}, "continue": {"type": "string", "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?([/?#][^\\s\\x00-\\x1f\\x7f]*)?$"},
     "severity": {"enum": ["recoverable", "requires_buyer_input", "requires_buyer_review", "unrecoverable"]}}},
   "cache": {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["none", "ttl", "until-changed"]}, "ttl": {"type": "integer", "minimum": 0}, "version": {"type": "string"}, "scope": {"type": "string"}}}
  }}

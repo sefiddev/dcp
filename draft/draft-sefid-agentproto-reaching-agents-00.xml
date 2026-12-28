@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<?xml-model href="rfc7991bis.rnc"?>
+<!-- Not filed. The author's name and address are for the person who files it to fill in. -->
+<rfc xmlns:xi="http://www.w3.org/2001/XInclude" category="info" docName="draft-sefid-agentproto-reaching-agents-00" ipr="trust200902" submissionType="IETF" consensus="true" version="3" xml:lang="en" tocInclude="true" symRefs="true" sortRefs="true">
+  <front>
+    <title abbrev="Reaching Agents">Reaching an Agent That Has No Public Address</title>
+    <seriesInfo name="Internet-Draft" value="draft-sefid-agentproto-reaching-agents-00"/>
+    <author fullname="AUTHOR NAME" initials="A." surname="NAME">
+      <organization>Sefid</organization>
+      <address><email>author@example.com</email></address>
+    </author>
+    <date year="2026" month="December" day="27"/>
+    <area>Applications and Real-Time</area>
+    <workgroup>Agent Communication Protocols</workgroup>
+    <keyword>agent</keyword>
+    <keyword>notification</keyword>
+    <keyword>duplex</keyword>
+    <abstract>
+      <t>Protocols between software agents mostly assume that the side that has something to say can open a connection to the other. An agent that runs on a telephone, in a browser or behind an address translator cannot be reached that way, and yet it is often the one that must hear: that an order was shipped, that a payment failed, that a question needs an answer. This document describes the problem from the side of a business that must reach such an agent, lists what a solution has to provide, compares the ways in use today, and describes one of them, a held request the agent opens itself, in enough detail to be discussed. It asks the working group whether this belongs in its dialog management protocol.</t>
+    </abstract>
+  </front>
+  <middle>
+    <section anchor="intro"><name>Introduction</name>
+      <t>A person asks an agent to order a book. The order takes a minute. What follows takes a week: the payment is confirmed or fails, the parcel leaves, a second book the person asked about is back in stock, the shop has a question. In each case the business has news, and the agent that placed the order is the right one to hear it.</t>
+      <t>If the agent is a service with a public address, the business can call it. If the agent is an application on the person's own device, there is no address to call. Deployed systems then fall back on asking again and again, on a relay run by the agent's maker, or on not telling at all.</t>
+      <t>The charter of the working group <xref target="CHARTER"/> covers the continuity of a dialog when a participant changes device or network attachment, and the handling of unreachability. The use cases and requirements draft <xref target="I-D.ietf-agentproto-usecases-requirements"/> requires, in its version 00, agent-initiated notifications during a task and the detection of an unavailable agent. It does not speak of a participant that was never reachable from outside. This document offers that case.</t>
+      <section><name>Terms</name>
+        <t>The key words "<bcp14>MUST</bcp14>", "<bcp14>MUST NOT</bcp14>", "<bcp14>REQUIRED</bcp14>", "<bcp14>SHALL</bcp14>", "<bcp14>SHALL NOT</bcp14>", "<bcp14>SHOULD</bcp14>", "<bcp14>SHOULD NOT</bcp14>", "<bcp14>RECOMMENDED</bcp14>", "<bcp14>NOT RECOMMENDED</bcp14>", "<bcp14>MAY</bcp14>", and "<bcp14>OPTIONAL</bcp14>" in this document are to be interpreted as described in BCP 14 <xref target="RFC2119"/> <xref target="RFC8174"/> when, and only when, they appear in all capitals, as shown here.</t>
+        <dl>
+          <dt>Business:</dt><dd>The side that has news. It has a public address.</dd>
+          <dt>Agent:</dt><dd>Software that acts for a person towards businesses.</dd>
+          <dt>Unaddressed agent:</dt><dd>An agent to which no other party can open a connection.</dd>
+          <dt>Call:</dt><dd>A request the business makes of the agent, which may need an answer.</dd>
+          <dt>News:</dt><dd>A statement that something changed, which needs none.</dd>
+        </dl>
+      </section>
+    </section>
+    <section anchor="needs"><name>What Is Needed</name>
+      <ol>
+        <li><t>N1. The business can reach an agent that has no public address, without a relay that can read or change what is said.</t></li>
+        <li><t>N2. The agent knows which business speaks, and the business knows which agent hears, by keys and not by the connection alone. The keys an unaddressed agent uses have to be found somewhere: it can sign, and it cannot serve a document.</t></li>
+        <li><t>N3. The business can ask and get an answer, not only tell.</t></li>
+        <li><t>N4. What was said while the agent was away is not lost, and is not heard twice as two things.</t></li>
+        <li><t>N5. A dialog begun on one device can be heard on another.</t></li>
+        <li><t>N6. An agent that listens costs a small business little, and a stranger cannot make it cost much.</t></li>
+        <li><t>N7. A business learns that an agent has gone away for good, and stops.</t></li>
+        <li><t>N8. A device may sleep. The method does not keep a radio awake for a week.</t></li>
+      </ol>
+    </section>
+    <section anchor="today"><name>The Ways in Use Today</name>
+      <table>
+        <thead><tr><th>Way</th><th>Reaches an unaddressed agent</th><th>Carries an answer</th><th>What is left open</th></tr></thead>
+        <tbody>
+          <tr><td>Webhook to the agent's maker</td><td>through the maker's server</td><td>in the response, if the maker's server can give it</td><td>N1: the relay reads everything</td></tr>
+          <tr><td>Polling, for example events/poll of <xref target="MCP-EVENTS"/></td><td>yes</td><td>no</td><td>N3; news is as late as the next poll</td></tr>
+          <tr><td>A held stream, for example events/stream of <xref target="MCP-EVENTS"/></td><td>while it is open</td><td>no</td><td>N3, N8</td></tr>
+          <tr><td>Web Push <xref target="RFC8030"/> <xref target="RFC8291"/></td><td>yes, also asleep</td><td>no</td><td>N3; about four kilobytes; a push service per platform</td></tr>
+          <tr><td>A held request the agent opens (<xref target="listen"/>)</td><td>while it asks</td><td>yes</td><td>N8, unless a push wakes it</td></tr>
+        </tbody>
+      </table>
+      <t>No single way meets all of <xref target="needs"/>. A held request together with an empty push that only says "ask now" meets N1 to N4 and N8, and leaves N5 to the dialog identifier the working group is to define.</t>
+    </section>
+    <section anchor="listen"><name>A Held Request the Agent Opens</name>
+      <t>The agent sends an HTTP POST <xref target="RFC9110"/> to the business, signed as itself with HTTP Message Signatures <xref target="RFC9421"/>. It says how long it is willing to wait and brings the answers to earlier calls:</t>
+      <sourcecode type="json"><![CDATA[
+{ "wait": 25,
+  "results": [ { "id": "c41", "result": { "status": "done" } } ] }
+]]></sourcecode>
+      <t>The business holds the request until it has something for that agent or the time is over, and answers with the calls it wants run:</t>
+      <sourcecode type="json"><![CDATA[
+{ "calls": [ { "id": "c42", "name": "order.status",
+    "arguments": { "externalOrderId": "1001",
+                   "status": "shipped" } } ] }
+]]></sourcecode>
+      <t>The rules that make this safe to depend on:</t>
+      <ul>
+        <li><t>A call has an identifier that is unique between the two. The agent <bcp14>MUST</bcp14> run a call once, however often it is given, and <bcp14>MUST</bcp14> give its first result again when asked again.</t></li>
+        <li><t>The business <bcp14>MUST</bcp14> give a call again until its result has arrived or its time is over. A response that was sent is not a response that was heard.</t></li>
+        <li><t>The business <bcp14>MUST</bcp14> limit the requests it holds for one agent and in all, and <bcp14>SHOULD</bcp14> hold no more than one per agent key. A second request from the same agent takes the place of the first.</t></li>
+        <li><t>The wait <bcp14>SHOULD</bcp14> be shorter than the idle limits of the proxies on the way; 25 seconds has served.</t></li>
+        <li><t>The agent <bcp14>MUST</bcp14> treat a call as a request from that business alone, with no more right than any other request it could make: it cannot lead the agent to act at another business.</t></li>
+        <li><t>An agent that will be away <bcp14>MAY</bcp14> give the business a push subscription. The push <bcp14>SHOULD</bcp14> say nothing but that there is something to ask for.</t></li>
+      </ul>
+      <section><name>Whose Key</name>
+        <t>An unaddressed agent can sign and cannot be asked for its key. Two ways are known. Its maker hosts a document with the key at an https address, and the signature names that address; every copy of the application then either shares one key, which cannot be kept secret on people's devices, or needs a document of its own. Or the maker's document vouches, with a short statement, for a key made on the device. The second is better and has no common form today. This is the part the authors most want discussed.</t>
+      </section>
+    </section>
+    <section anchor="questions"><name>Questions for the Working Group</name>
+      <ol>
+        <li><t>Is a participant that never had a public address in scope, beside one that lost it for a while?</t></li>
+        <li><t>Should the dialog management protocol define "the other side will ask" as a state of a dialog, with its own timers, apart from "the other side is gone"?</t></li>
+        <li><t>Can the dialog identifier let another device of the same person take over listening (N5), and who allows it?</t></li>
+        <li><t>Is a binding of this to HTTP enough, or is it one of several, with WebTransport and Web Push beside it?</t></li>
+        <li><t>Where does the key of a device-bound agent live?</t></li>
+      </ol>
+    </section>
+    <section anchor="impl"><name>Implementation Status</name>
+      <t>This section is to be removed before publication as an RFC. It follows <xref target="RFC7942"/>.</t>
+      <t>The Duplex Commerce Protocol <xref target="DCP"/> has the held request of <xref target="listen"/> under the name dcp/listen. It is implemented in Go and TypeScript, by one company, and tested between the two. Both implementations differ from this text in one way: a call that was handed over and whose response was lost is not given again; the business sees that no result came. The company's one production pair does not use dcp/listen, because its agent has a public address. No independent implementation is known.</t>
+    </section>
+    <section anchor="security"><name>Security Considerations</name>
+      <t>A held request is a cheap way to keep a server busy. A business has to know the agent before it holds anything: the signature is checked first, unknown agents are refused at once, and the limits of <xref target="listen"/> apply.</t>
+      <t>What a business sends is data. An agent built on a language model has to keep it apart from its own instructions, and the arrival of a call is not a reason to act elsewhere.</t>
+      <t>A proxy that ends TLS sees the calls and the results. Signatures over the request stop it from posing as the agent; the response is protected by TLS alone, unless its content is signed as well. A business that cares signs what it says.</t>
+      <t>A captured request can be sent again while its signature is valid. It brings old results, which do nothing the second time, and it could take calls meant for the agent. A business therefore <bcp14>MUST</bcp14> refuse a signature it has seen, and the rule that calls are given again until answered repairs what was taken.</t>
+    </section>
+    <section anchor="privacy"><name>Privacy Considerations</name>
+      <t>An agent that listens tells the business when its person's device is awake and from which network. An agent <bcp14>SHOULD</bcp14> listen only where it waits for something, and <bcp14>SHOULD</bcp14> stop when the matter is closed. A relay or a push service learns which business has news and when, though not what; a push without content tells it least.</t>
+      <t>One key used at many businesses lets them recognize the same person. A key for each business avoids this and makes the question of where keys live harder.</t>
+    </section>
+    <section anchor="iana"><name>IANA Considerations</name><t>This document has no IANA actions.</t></section>
+  </middle>
+  <back>
+    <references><name>References</name>
+      <references><name>Normative References</name>
+        <reference anchor="RFC2119" target="https://www.rfc-editor.org/info/rfc2119"><front><title>Key words for use in RFCs to Indicate Requirement Levels</title><author initials="S." surname="Bradner" fullname="S. Bradner"/><date month="March" year="1997"/></front><seriesInfo name="BCP" value="14"/><seriesInfo name="RFC" value="2119"/></reference>
+        <reference anchor="RFC8174" target="https://www.rfc-editor.org/info/rfc8174"><front><title>Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words</title><author initials="B." surname="Leiba" fullname="B. Leiba"/><date month="May" year="2017"/></front><seriesInfo name="BCP" value="14"/><seriesInfo name="RFC" value="8174"/></reference>
+        <reference anchor="RFC9110" target="https://www.rfc-editor.org/info/rfc9110"><front><title>HTTP Semantics</title><author initials="R." surname="Fielding" fullname="R. Fielding" role="editor"/><author initials="M." surname="Nottingham" fullname="M. Nottingham" role="editor"/><author initials="J." surname="Reschke" fullname="J. Reschke" role="editor"/><date month="June" year="2022"/></front><seriesInfo name="STD" value="97"/><seriesInfo name="RFC" value="9110"/></reference>
+        <reference anchor="RFC9421" target="https://www.rfc-editor.org/info/rfc9421"><front><title>HTTP Message Signatures</title><author initials="A." surname="Backman" fullname="A. Backman" role="editor"/><author initials="J." surname="Richer" fullname="J. Richer" role="editor"/><author initials="M." surname="Sporny" fullname="M. Sporny"/><date month="February" year="2024"/></front><seriesInfo name="RFC" value="9421"/></reference>
+      </references>
+      <references><name>Informative References</name>
+        <reference anchor="RFC7942" target="https://www.rfc-editor.org/info/rfc7942"><front><title>Improving Awareness of Running Code: The Implementation Status Section</title><author initials="Y." surname="Sheffer" fullname="Y. Sheffer"/><author initials="A." surname="Farrel" fullname="A. Farrel"/><date month="July" year="2016"/></front><seriesInfo name="BCP" value="205"/><seriesInfo name="RFC" value="7942"/></reference>
+        <reference anchor="RFC8030" target="https://www.rfc-editor.org/info/rfc8030"><front><title>Generic Event Delivery Using HTTP Push</title><author initials="M." surname="Thomson" fullname="M. Thomson"/><author initials="E." surname="Damaggio" fullname="E. Damaggio"/><author initials="B." surname="Raymor" fullname="B. Raymor" role="editor"/><date month="December" year="2016"/></front><seriesInfo name="RFC" value="8030"/></reference>
+        <reference anchor="RFC8291" target="https://www.rfc-editor.org/info/rfc8291"><front><title>Message Encryption for Web Push</title><author initials="M." surname="Thomson" fullname="M. Thomson"/><date month="November" year="2017"/></front><seriesInfo name="RFC" value="8291"/></reference>
+        <reference anchor="I-D.ietf-agentproto-usecases-requirements" target="https://datatracker.ietf.org/doc/draft-ietf-agentproto-usecases-requirements/"><front><title>Agentic AI Use Cases and Requirements</title><author initials="T." surname="Reddy" fullname="T. Reddy"/><author initials="Z." surname="Sarker" fullname="Z. Sarker"/><author initials="K." surname="Yao" fullname="K. Yao"/><date day="20" month="November" year="2026"/></front><seriesInfo name="Internet-Draft" value="draft-ietf-agentproto-usecases-requirements-00"/></reference>
+        <reference anchor="CHARTER" target="https://datatracker.ietf.org/wg/agentproto/about/"><front><title>Agent Communication Protocols (agentproto), charter 01</title><author><organization>IETF</organization></author><date year="2026"/></front></reference>
+        <reference anchor="MCP-EVENTS" target="https://github.com/modelcontextprotocol/ext-events"><front><title>Model Context Protocol: Events Extension (Beta)</title><author><organization>Model Context Protocol</organization></author><date year="2026"/></front></reference>
+        <reference anchor="DCP" target="https://github.com/sefiddev/dcp"><front><title>DCP, the Duplex Commerce Protocol, version 1.0</title><author><organization>Sefid</organization></author><date month="December" year="2026"/></front></reference>
+      </references>
+    </references>
+  </back>
+</rfc>

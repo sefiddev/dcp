@@ -1,3 +1,9 @@
 {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "https://github.com/sefiddev/dcp/spec/schemas/attribution.json", "title": "attribution (write-only, no personal data)",
- "type": "object", "required": ["provider"],
- "properties": {"provider": {"type": "string", "minLength": 1}, "token": {"type": "string"}, "publisherId": {"type": "string"}, "campaign": {"type": "string"}}}
+ "type": "object", "required": ["provider"], "additionalProperties": false,
+ "properties": {
+  "provider": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9][a-z0-9._-]*$"},
+  "token": {"type": "string", "minLength": 1, "maxLength": 512, "pattern": "^[A-Za-z0-9._~-]+$"},
+  "publisherId": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$"},
+  "campaign": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]*$"},
+  "at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T"}
+ }}

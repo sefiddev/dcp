@@ -183,6 +183,9 @@ type ChangesPage struct {
 	Changes    []Change `json:"changes"`
 	Cursor     string   `json:"cursor"`
 	More       bool     `json:"more"`
+	// Reset says the cursor sent is not one this feed can continue (another feed, a restart, malformed or ahead of
+	// it): the agent drops what it cached from this feed and reads again from the empty cursor (bugs 1762, 1763, 1765)
+	Reset bool `json:"reset,omitempty"`
 }
 
 // Notice says a business's feed moved (spec §8.2).

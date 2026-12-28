@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -72,7 +73,10 @@ func (n *Notifier) Moved(noticesURL, cursor string, count int) {
 		p = &Notice{Site: n.Site}
 		n.pending[noticesURL] = p
 	}
-	p.Cursor, p.Count = cursor, p.Count+count
+	if cursor != "" { // an empty cursor never replaces a useful one (bug 2990)
+		p.Cursor = cursor
+	}
+	p.Count += count
 }
 
 // Flush sends what is pending, one notice per agent, and gives how many were sent.
@@ -158,8 +162,8 @@ func (c *Client) ReceiveNotice(r *http.Request, guard oacrypto.ReplayGuard) (*No
 	var n Notice
 	if r.Header.Get("Signature-Input") != "" {
 		signer, sigID, err := VerifyRequest(r.Context(), r, body, "", func(_ context.Context, site, _ string) (oacrypto.PublicIdentity, error) {
-			key, ok := c.pin(site)
-			if !ok {
+			key, known, err := c.pin(site)
+			if err != nil || !known {
 				return oacrypto.PublicIdentity{}, ErrNotice
 			}
 			return key, nil
@@ -193,8 +197,8 @@ func (c *Client) ReceiveNotice(r *http.Request, guard oacrypto.ReplayGuard) (*No
 		if err := json.Unmarshal(body, &n); err != nil {
 			return nil, nil, ErrNotice
 		}
-		key, ok := c.pin(n.Site)
-		if !ok {
+		key, known, err := c.pin(n.Site)
+		if err != nil || !known {
 			return nil, nil, ErrNotice
 		}
 		got, err := VerifyNotice(body, key)
@@ -212,11 +216,19 @@ func (c *Client) ReceiveNotice(r *http.Request, guard oacrypto.ReplayGuard) (*No
 	return &n, site, nil
 }
 
-func (c *Client) pin(site string) (oacrypto.PublicIdentity, bool) {
-	if c.Pins != nil {
-		return c.Pins.Pin(site)
+func (c *Client) pin(site string) (oacrypto.PublicIdentity, bool, error) {
+	if r, is := c.Pins.(PinReader); is {
+		k, known, err := r.ReadPin(site)
+		if err != nil {
+			return oacrypto.PublicIdentity{}, false, fmt.Errorf("%w: %w", ErrPins, err)
+		}
+		return k, known, nil
 	}
-	return oacrypto.PublicIdentity{}, false
+	if c.Pins == nil {
+		return oacrypto.PublicIdentity{}, false, nil
+	}
+	k, known := c.Pins.Pin(site)
+	return k, known, nil
 }
 
 // Run flushes every Every until ctx ends.

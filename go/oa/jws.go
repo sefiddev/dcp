@@ -20,6 +20,7 @@ const (
 	TypIdentity = "dcp-identity+jwt"
 	TypQuote    = "dcp-quote+jws"
 	TypReceipt  = "dcp-receipt+jws"
+	TypNews     = "dcp-news+jws" // one piece of news a business tells (§15.1)
 )
 
 // SignJWS signs payload as a compact JWS of type typ with the identity's Ed25519 key.

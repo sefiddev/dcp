@@ -10,6 +10,14 @@ import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import { canonicalOf, canonicalWithout } from "./canon.ts";
 
+/** Equal bytes, compared in time that does not depend on where they differ. */
+function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a[i]! ^ b[i]!;
+  return d === 0;
+}
+
 export const CONTEXT = "io.github.sefiddev/open-action";
 export const SIGN_HYBRID = "ed25519+mldsa65";
 export const SIGN_CLASSIC = "ed25519";
@@ -31,7 +39,10 @@ export function b64(u: Uint8Array): string {
 }
 export function unb64(s: string): Uint8Array {
   if (!/^[A-Za-z0-9_-]*$/.test(s)) throw new Error("open action: bad base64url");
-  return new Uint8Array(Buffer.from(s, "base64url"));
+  const out = new Uint8Array(Buffer.from(s, "base64url"));
+  // one spelling only, the canonical one: a nonce or a ticket remembered as a string cannot be used twice (bug 358)
+  if (Buffer.from(out).toString("base64url") !== s) throw new Error("open action: base64url not canonical");
+  return out;
 }
 function cat(...parts: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -273,7 +284,9 @@ export function openSession(agent: Identity, agentURL: string, kid: string, peer
       const { ab, ba, sid } = derive(prk, transcript);
       if (ans.sid !== sid) throw new OAError("bad-signature", "session id differs");
       business.verify("session", cat(enc.encode(sid), transcript), ans.sig);
-      return new Session(sid, Math.min(ans.expires, nowS() + SESSION_MAX_AGE_S), ab, ba);
+      // an answer with no usable expires lives the longest a session may, never NaN (bug 4726)
+      const exp = Number.isFinite(ans.expires) && ans.expires > 0 ? ans.expires : nowS() + SESSION_MAX_AGE_S;
+      return new Session(sid, Math.min(exp, nowS() + SESSION_MAX_AGE_S), ab, ba);
     },
   };
 }
@@ -528,7 +541,12 @@ export class Tickets {
   }
   async checkQuoteMAC(canonical: string, mac: string, now = nowS()): Promise<boolean> {
     const h = Math.floor(now / 3600);
-    for (const hour of [h, h - 1]) if ((await this.mac(canonical, hour, false)) === mac) return true;
+    // compared in constant time (bug 3672); the next hour too, for an instance whose clock is a little ahead (bug 3674)
+    const want = enc.encode(mac);
+    for (const hour of [h, h - 1, h + 1]) {
+      const got = await this.mac(canonical, hour, false);
+      if (got && got.length === mac.length && timingSafeEqual(enc.encode(got), want)) return true;
+    }
     return false;
   }
   private async mac(canonical: string, hour: number, create: boolean): Promise<string | null> {

@@ -61,14 +61,17 @@ func TestEveryDoor(t *testing.T) {
 	if card["url"] != base+"/a2a" || ext["uri"] != UCPA2AExtension {
 		t.Fatalf("agent card: %v", card)
 	}
+	ctxID := "ctx-1" // a name the bridge never gave: it answers with a context of its own, which the agent keeps
 	send := func(msgID string, data map[string]any) map[string]any {
 		parts := []any{map[string]any{"kind": "text", "text": "hello"}}
 		if data != nil {
 			parts = []any{map[string]any{"kind": "data", "data": data}}
 		}
 		_, r, _ := do(t, "POST", base+"/a2a", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": map[string]any{"message": map[string]any{
-			"role": "user", "kind": "message", "messageId": msgID, "contextId": "ctx-1", "parts": parts}}}, nil)
-		return r["result"].(map[string]any)
+			"role": "user", "kind": "message", "messageId": msgID, "contextId": ctxID, "parts": parts}}}, nil)
+		res := r["result"].(map[string]any)
+		ctxID = res["contextId"].(string)
+		return res
 	}
 	checkout := func(m map[string]any) map[string]any {
 		return m["parts"].([]any)[0].(map[string]any)["data"].(map[string]any)["a2a.ucp.checkout"].(map[string]any)

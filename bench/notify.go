@@ -2,7 +2,7 @@
 // plays the agent. UCP: the full order POSTed to the platform's webhook_url, RFC 9421-signed with ES256, Content-Digest,
 // UCP-Agent, Webhook-Id and Webhook-Timestamp (ucp.dev …/shopping/order/). ACP: the order event POSTed to
 // /agentic_checkout/webhooks/order_events with Merchant-Signature t=…,v1=HMAC-SHA256(secret, t.body)
-// (openapi.agentic_checkout_webhook.yaml). DCP: the store calls the agent's orders.update tool, sealed (spec §3.1).
+// (openapi.agentic_checkout_webhook.yaml). DCP: the store calls the agent's order.status tool, sealed (spec §3.1).
 // MCP has no store-to-agent message outside an open session: «not in the spec».
 package main
 
@@ -56,7 +56,7 @@ func (n *notifier) acp(ctx context.Context, o *Order, a *acpServer) error {
 }
 
 func (n *notifier) dcp(ctx context.Context, o *Order) error {
-	res, err := n.dcpClient.Call(ctx, n.dcpSite, "orders.update", o, oa.CallOptions{})
+	res, err := n.dcpClient.Call(ctx, n.dcpSite, "order.status", o, oa.CallOptions{})
 	if err != nil {
 		return err
 	}

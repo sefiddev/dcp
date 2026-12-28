@@ -2,7 +2,7 @@
 // with the commerce profile's own tools (§9.1): products.get, cart.add, checkout.start, orders.get. Every private
 // call is sealed in a hybrid post-quantum session (ML-KEM-768 + X25519, ML-DSA-65 + Ed25519) and carries the
 // customer's identity signed by the agent, as in production. The agent side is a DCP endpoint too (§3.1, two ways):
-// the store calls its orders.update tool, sealed the same way, which is the «store tells the agent» row.
+// the store calls its order.status tool, sealed the same way, which is the «store tells the agent» row.
 package main
 
 import (
@@ -126,7 +126,7 @@ func newDCP(st *Store, origin, agentOrigin, rev string) *dcpWorld {
 		Identity: d.agentID, KEMs: map[string]*oacrypto.KEMKey{"k1": agentKEM}, SignKID: "s1",
 		Agents:   oa.StaticAgents{bizDoc: {Sign: d.bizID.Public(), PQ: "required", Hybrid: true}},
 		Sessions: &oa.MemorySessions{}, Replay: &oacrypto.MemoryGuard{}, Path: "/dcp",
-		Tools: []oa.Tool{{Def: oa.ToolDef{Name: "orders.update"}, Meta: oa.ToolMeta{Confirm: "none"},
+		Tools: []oa.Tool{{Def: oa.ToolDef{Name: "order.status"}, Meta: oa.ToolMeta{Confirm: "none"},
 			Handle: func(_ context.Context, c *oa.Call) (*oa.CallResult, error) {
 				var o Order
 				_ = json.Unmarshal(c.Args, &o)

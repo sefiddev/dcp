@@ -35,6 +35,8 @@ final class Crypto
         if (!is_string($s) || !preg_match('/^[A-Za-z0-9_-]*$/', $s)) throw new OAError('open', 'bad base64url');
         $out = base64_decode(strtr($s, '-_', '+/') . str_repeat('=', (4 - strlen($s) % 4) % 4), true);
         if ($out === false) throw new OAError('open', 'bad base64url');
+        // one spelling only, the canonical one: a nonce or a ticket remembered as a string cannot be used twice (bug 358)
+        if (rtrim(strtr(base64_encode($out), '+/', '-_'), '=') !== $s) throw new OAError('open', 'base64url not canonical');
         return $out;
     }
 

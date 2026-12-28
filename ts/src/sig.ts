@@ -81,6 +81,8 @@ export type KeyLookup = (signer: string, keyid: string) => Promise<PublicIdentit
 export async function verifyRequest(method: string, url: string, headers: Headers, body: Uint8Array, lookup: KeyLookup): Promise<{ signer: string; sigId: string }> {
   const signer = signerURL(headers);
   if (!(headers.get("signature-input") ?? "").includes(`tag="${SIG_TAG}"`)) throw new Error("open action: not a DCP signature");
+  // the key says the algorithm: the profile has no alg parameter (spec §4.0), as the Go and PHP SDKs hold
+  if (/;\s*alg=/.test((headers.get("signature-input") ?? "").replace(/"[^"]*"/g, '""'))) throw new Error("open action: not the DCP profile");
   if (headers.get("content-digest") !== contentDigest(body)) throw new Error("open action: the body is not the one signed");
   const h: Record<string, string> = {};
   headers.forEach((v, k) => (h[k.toLowerCase()] = v));

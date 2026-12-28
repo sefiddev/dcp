@@ -15,9 +15,15 @@ func TestSigninScope(t *testing.T) {
 	ran := 0
 	w.srv.Tools = append(w.srv.Tools,
 		Tool{Def: ToolDef{Name: "orders.mine"}, Meta: ToolMeta{Signin: "yes", Read: true, Scope: "orders.read"},
-			Handle: func(context.Context, *Call) (*CallResult, error) { ran++; return Answer(Done("orders@1", map[string]any{})), nil }},
+			Handle: func(context.Context, *Call) (*CallResult, error) {
+				ran++
+				return Answer(Done("orders@1", map[string]any{})), nil
+			}},
 		Tool{Def: ToolDef{Name: "checkout.start"}, Meta: ToolMeta{Signin: "yes", Scope: "checkout"},
-			Handle: func(context.Context, *Call) (*CallResult, error) { ran++; return Answer(Done("order@1", map[string]any{})), nil }})
+			Handle: func(context.Context, *Call) (*CallResult, error) {
+				ran++
+				return Answer(Done("order@1", map[string]any{})), nil
+			}})
 	w.srv.once = sync.Once{}
 	status := func(tool string, who *Claims) (string, string) {
 		t.Helper()

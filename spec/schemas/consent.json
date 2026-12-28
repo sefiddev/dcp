@@ -1,3 +1,4 @@
 {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "https://github.com/sefiddev/dcp/spec/schemas/consent.json", "title": "consent@1",
- "type": "object",
+ "type": "object", "minProperties": 1, "maxProperties": 20,
+ "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,39}$"},
  "additionalProperties": {"type": "object", "required": ["granted", "source"], "properties": {"granted": {"type": "boolean"}, "source": {"enum": ["business", "buyer"]}}}}

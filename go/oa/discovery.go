@@ -49,8 +49,17 @@ type Document struct {
 	// named by their RFC 7638 thumbprints, the way UCP profiles and Web Bot Auth publish keys.
 	Signatures  string         `json:"signatures,omitempty"`
 	SigningKeys []oacrypto.JWK `json:"signing_keys,omitempty"`
-	Issued      string         `json:"issued"`
-	Sig         string         `json:"sig,omitempty"`
+	// News says how this business tells what changed to a side that does not speak DCP (§15.5)
+	News   *NewsOffer `json:"news,omitempty"`
+	Issued string     `json:"issued"`
+	Sig    string     `json:"sig,omitempty"`
+}
+
+// NewsOffer is the "news" member of a business's document (§15.5): the carriers it uses, by their names in §15.3, and
+// the address of its public feed file when it has one.
+type NewsOffer struct {
+	Carriers []string `json:"carriers"`
+	Feed     string   `json:"feed,omitempty"`
 }
 
 // Rotation is signed by the old key over RotationBytes.
@@ -193,10 +202,14 @@ type Claims struct {
 	Via   string `json:"via,omitempty"` // "business" (the business's own sign-in) or "messenger"
 	// Scope is what the person allowed this agent to do at this business (§9.4); empty allows everything (v1)
 	Scope []string `json:"scope,omitempty"`
-	IAT   int64    `json:"iat"`
-	Exp   int64    `json:"exp"`
-	Aud   string   `json:"aud"`
-	Sig   string   `json:"sig,omitempty"`
+	// Proof is the business's own proof of this sign-in (§4.7.2), copied from its signin.verify answer
+	Proof string `json:"proof,omitempty"`
+	// Proven is set by a Server with a ProofKey: Proof is this business's, for this agent and this person
+	Proven bool   `json:"-"`
+	IAT    int64  `json:"iat"`
+	Exp    int64  `json:"exp"`
+	Aud    string `json:"aud"`
+	Sig    string `json:"sig,omitempty"`
 }
 
 // SignClaims signs the person's claims for one business host.

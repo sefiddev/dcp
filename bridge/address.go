@@ -70,7 +70,7 @@ func (b *Bridge) Form(ctx context.Context, country string) AddressForm {
 		}
 		if e, err := b.call(ctx, "addresses.form", args, oa.CallOptions{}); err == nil {
 			var f AddressForm
-			if json.Unmarshal(e.Data, &f) == nil && len(f.Fields) > 0 {
+			if json.Unmarshal(e.Data, &f) == nil && f.usable() {
 				form, ok = f, true
 			}
 		}
@@ -80,13 +80,17 @@ func (b *Bridge) Form(ctx context.Context, country string) AddressForm {
 		b.forms = map[string]cachedForm{}
 	}
 	if ok {
-		b.forms[country] = cachedForm{form, time.Now()}
+		b.forms[country] = cachedForm{form, time.Now(), true}
 		if country == "" && form.Country != "" {
-			b.forms[strings.ToUpper(form.Country)] = cachedForm{form, time.Now()} // the store's first country is the same form
+			b.forms[strings.ToUpper(form.Country)] = cachedForm{form, time.Now(), true} // the store's first country is the same form
 		}
+	} else if old, had := b.forms[country]; had && old.good {
+		// a failed read keeps the last good form a minute more, never the bare default (bug 67)
+		form = old.form
+		b.forms[country] = cachedForm{old.form, time.Now().Add(-59 * time.Minute), true}
 	} else {
 		// a failed read is tried again in a minute, not an hour
-		b.forms[country] = cachedForm{form, time.Now().Add(-59 * time.Minute)}
+		b.forms[country] = cachedForm{form, time.Now().Add(-59 * time.Minute), false}
 	}
 	b.mu.Unlock()
 	return form
@@ -95,6 +99,29 @@ func (b *Bridge) Form(ctx context.Context, country string) AddressForm {
 type cachedForm struct {
 	form AddressForm
 	at   time.Time
+	good bool // the store's own form, not the default after a failure
+}
+
+// formKey is a field key the page can use as a name and an id: letters, digits, «_» and «-», at most 40.
+var formKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,39}$`)
+
+// usable says whether a store's form can take an address: keys well formed and not repeated, and the address's
+// own core (line and city, which addresses.add needs) among them (bugs 62 and 71). Else the default form is used.
+// reservedKeys are address@1's own words: a form field by one of these names would write over them (bug 627).
+var reservedKeys = map[string]bool{"id": true, "label": true, "default": true, "save": true, "addressid": true}
+
+func (f AddressForm) usable() bool {
+	if len(f.Fields) == 0 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, fd := range f.Fields {
+		if !formKey.MatchString(fd.Key) || seen[fd.Key] || reservedKeys[strings.ToLower(fd.Key)] {
+			return false
+		}
+		seen[fd.Key] = true
+	}
+	return seen["line"] && seen["city"]
 }
 
 // get and set read and write an address by a form key; Extra holds the store's own keys.
@@ -156,6 +183,10 @@ func (f AddressForm) Fit(a Address) (Address, *Problem) {
 	if f.Country != "" && a.Country == "" {
 		a.Country = f.Country
 	}
+	if f.Country != "" && !strings.EqualFold(strings.TrimSpace(a.Country), f.Country) {
+		// the store answered with another country's form: its places would be read under the wrong country (bugs 64, 65)
+		return a, &Problem{Field: FormField{Key: "country", Choose: true, Required: true}, Kind: "choose"}
+	}
 	level, chooses := f.Places, 0
 	for i, fd := range f.Fields {
 		v := strings.TrimSpace(a.get(fd.Key))
@@ -194,7 +225,7 @@ func (f AddressForm) Fit(a Address) (Address, *Problem) {
 		}
 		a.set(fd.Key, v)
 		if fd.Pattern != "" {
-			if re, err := regexp.Compile(`^(?:` + fd.Pattern + `)$`); err == nil && !re.MatchString(v) {
+			if re, err := regexp.Compile(`^(?:` + fd.Pattern + `)$`); err == nil && !re.MatchString(latinDigits(v)) { // every field (bug 77)
 				return a, &Problem{Field: fd, Kind: "pattern"}
 			}
 		}
@@ -239,13 +270,22 @@ func findPlace(level []Place, v string) *Place {
 	if v == "" {
 		return nil
 	}
-	k := fold(v)
 	for i := range level {
-		if level[i].ID == v || fold(level[i].Name) == k {
+		if level[i].ID == v {
 			return &level[i]
 		}
 	}
-	return nil
+	k := fold(v)
+	var found *Place
+	for i := range level {
+		if fold(level[i].Name) == k {
+			if found != nil {
+				return nil // two places by this name: the person chooses, nothing is guessed (bug 68)
+			}
+			found = &level[i]
+		}
+	}
+	return found
 }
 
 // regionOf is the one region whose places hold this name; nil when none or more than one does.
@@ -290,6 +330,9 @@ func (b *Bridge) hasTool(ctx context.Context, name string) bool {
 
 // toolDefs is the store's tools/list, read once an hour (a minute after a failure).
 func (b *Bridge) toolDefs(ctx context.Context) []oa.ToolDef {
+	if b.Source != nil {
+		return nil
+	}
 	b.mu.Lock()
 	if time.Since(b.toolsAt) < time.Hour {
 		t := b.toolList

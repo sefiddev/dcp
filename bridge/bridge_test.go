@@ -206,7 +206,7 @@ func newWorld(t *testing.T, items bool) *world {
 	w.srv = httptest.NewServer(pub)
 	t.Cleanup(w.srv.Close)
 	w.bridge = &Bridge{Client: &oa.Client{Identity: agentID, AgentURL: agentURL, PQ: "required", Pins: &oa.MemoryPins{}, HTTP: store.Client()},
-		Store: store.URL + oa.WellKnown, Base: w.srv.URL + "/b/shop", ACPToken: "acp-test-token"}
+		Store: store.URL + oa.WellKnown, Base: w.srv.URL + "/b/shop", ACPToken: "acp-test-token", PollEvery: -1}
 	pub.Handle("/b/shop/", http.StripPrefix("/b/shop", w.bridge.Handler()))
 	return w
 }
@@ -254,9 +254,15 @@ func TestUCPJourney(t *testing.T) {
 		if st != 200 || len(p) != 1 || p[0].(map[string]any)["price_range"].(map[string]any)["min"].(map[string]any)["amount"] != float64(70000) {
 			t.Fatalf("lookup (sale price, unknown id left out): %d %v", st, res)
 		}
-		st, _, _ = do(t, "POST", base+"/ucp/v1/catalog/product", map[string]any{"id": "nope"}, ucpH)
-		if st != 404 {
-			t.Fatalf("unknown product: %d", st)
+		st, res, _ = do(t, "POST", base+"/ucp/v1/catalog/product", map[string]any{"id": "nope"}, ucpH)
+		if st != 200 || res["ucp"].(map[string]any)["status"] != "error" || res["messages"].([]any)[0].(map[string]any)["code"] != "not_found" { // catalog/rest: an answer, not a 404
+			t.Fatalf("unknown product: %d %v", st, res)
+		}
+		st, res, _ = do(t, "POST", base+"/ucp/v1/catalog/product", map[string]any{"id": "b1"}, ucpH)
+		one := res["product"].(map[string]any)
+		v0 := one["variants"].([]any)[0].(map[string]any)
+		if st != 200 || one["description"].(map[string]any)["plain"] == "" || v0["availability"].(map[string]any)["available"] != true || v0["description"].(map[string]any)["plain"] == "" {
+			t.Fatalf("a product as UCP's schema has it: %v", one)
 		}
 		h := map[string]string{"Idempotency-Key": "k-1"}
 		for k, v := range ucpH {

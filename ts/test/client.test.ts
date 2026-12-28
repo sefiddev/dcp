@@ -35,3 +35,24 @@ test("an unknown business is refused a session", async () => {
   const c = new OpenActionClient({ identity: Identity.generate(true), agentURL: "https://evil.example/x.json", pins: new MemoryPins() });
   expect(c.call(`${base}/.well-known/open-action.json`, "notify", {})).rejects.toThrow("-32012");
 });
+
+test("an input_required answer goes back with the person's answer (inputResponses)", async () => {
+  const c = new OpenActionClient({ identity: me, agentURL: myURL, pins: new MemoryPins() });
+  const doc = `${base}/.well-known/open-action.json`;
+  const first = await c.call(doc, "ask.postcode", {});
+  expect(first.resultType).toBe("input_required");
+  const second = await c.call(doc, "ask.postcode", {}, {}, { inputs: { postcode: { action: "accept", content: { postcode: "12345" } } } });
+  expect(second.structuredContent?.status).toBe("done");
+  expect(JSON.stringify(second.structuredContent?.data)).toContain("12345");
+});
+
+test("a business's sign-in proof holds for its agent and person only (§4.7.2)", async () => {
+  const { issueProof, checkProof } = await import("../src/protocol.ts");
+  const key = new TextEncoder().encode("k-0123456789abcdef");
+  const c = { sub: "u-1", phone: "0912", iat: 0, exp: 0, aud: "" };
+  const proof = issueProof(key, "https://agent.example/oa.json", c, 1800000000);
+  expect(proof.startsWith("p1.1802592000.")).toBe(true);
+  expect(checkProof(key, "https://agent.example/oa.json", { ...c, proof }, 1800000000)).toBe(true);
+  expect(checkProof(key, "https://other.example/oa.json", { ...c, proof }, 1800000000)).toBe(false);
+  expect(checkProof(key, "https://agent.example/oa.json", { ...c, phone: "0913", proof }, 1800000000)).toBe(false);
+});

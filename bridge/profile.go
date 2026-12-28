@@ -6,27 +6,58 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sefiddev/dcp/go/oa"
 )
 
-// SefidStore is the profile the stores connected to Sefid speak (Ketabjam, the WooCommerce plugin): the store API's
+// SefidStore is the profile the stores connected to Sefid speak (an online bookshop, the WooCommerce plugin): the store API's
 // own bodies over DCP (apps/sefid/integrations/developers/sefid-api.md §10). It differs from DCP's commerce profile
 // (spec §9) in five places, all read here: plain integer prices in the site's own currency with the currency on the
 // cart; products.get answering {"products": [...]}; an address as {"fields": {"city", "address", …}};
 // checkout.start answering {"orderId", "total", "currency", "payUrl"}; sign-in by phone, answering {"ok", "identity"}.
-// Found by the first run against a real store (bridgeprobe on Ketabjam, 2026-12-11): every price came back empty.
+// Found by the first run against a real store (bridgeprobe on an online bookshop, 2026-12-11): every price came back empty.
 const SefidStore = "io.github.sefiddev/sefid-store"
 
 // sefidStore says whether the store declares Sefid's store profile.
 func (b *Bridge) sefidStore(ctx context.Context) bool {
+	if b.Source != nil {
+		return false
+	}
 	site, err := b.Client.Discover(ctx, b.Store)
 	return err == nil && slices.Contains(site.Doc.Profiles, SefidStore)
 }
 
 // PhoneOnly says whether the store signs buyers in by phone alone (Sefid's store profile).
 func (b *Bridge) PhoneOnly(ctx context.Context) bool { return b.sefidStore(ctx) }
+
+// Decimals is how many a currency's smallest unit has (ISO 4217); none for a code that is not ISO's, such as Iran's toman
+// and the rial as shops there write it, nor for an unknown one: then a number stays as it was written.
+func Decimals(cur string) int {
+	cur = strings.ToUpper(strings.TrimSpace(cur))
+	if len(cur) != 3 || strings.Trim(cur, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		return 0
+	}
+	switch cur {
+	case "IRT", "IRR", "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF":
+		return 0
+	case "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND":
+		return 3
+	}
+	return 2
+}
+
+// settle gives a plain price its currency and counts it in that currency's smallest unit; money@1 is left as it is.
+func (m *Money) settle(cur string) {
+	if m.Currency == "" {
+		m.Currency = cur
+	}
+	if m.isPlain {
+		m.Amount = int64(math.Round(m.plain * math.Pow10(Decimals(m.Currency))))
+		m.plain, m.isPlain = 0, false
+	}
+}
 
 // UnmarshalJSON takes money@1 ({"amount", "currency"}) or a plain number in the store's currency.
 func (m *Money) UnmarshalJSON(data []byte) error {
@@ -45,7 +76,7 @@ func (m *Money) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return err
 	}
-	m.Amount = int64(math.Round(f))
+	m.Amount, m.plain, m.isPlain = int64(math.Round(f)), f, true
 	return nil
 }
 
@@ -86,10 +117,12 @@ func (b *Bridge) currency(ctx context.Context) string {
 	return c
 }
 
-// priced fills the currency a store left out, and folds «variations» into «variants».
-func (b *Bridge) priced(ctx context.Context, ps []Product) []Product {
+// priced fills the currency a store left out (cur is what its answer said, if it did), counts plain prices in the smallest
+// unit, and folds «variations» into «variants».
+func (b *Bridge) priced(ctx context.Context, ps []Product, cur string) []Product {
 	need := false
 	for i := range ps {
+		ps[i].asItself = !ps[i].NeedsVariant
 		if len(ps[i].Variants) == 0 && len(ps[i].Variations) > 0 {
 			ps[i].Variants, ps[i].Variations = ps[i].Variations, nil
 		}
@@ -100,19 +133,17 @@ func (b *Bridge) priced(ctx context.Context, ps []Product) []Product {
 	if !need {
 		return ps
 	}
-	cur := b.currency(ctx)
+	if cur == "" {
+		cur = b.currency(ctx)
+	}
 	for i := range ps {
 		p := &ps[i]
-		if p.Price.Currency == "" {
-			p.Price.Currency = cur
-		}
-		if p.SalePrice != nil && p.SalePrice.Currency == "" {
-			p.SalePrice.Currency = cur
+		p.Price.settle(cur)
+		if p.SalePrice != nil {
+			p.SalePrice.settle(cur)
 		}
 		for j := range p.Variants {
-			if p.Variants[j].Price.Currency == "" {
-				p.Variants[j].Price.Currency = cur
-			}
+			p.Variants[j].Price.settle(cur)
 		}
 	}
 	return ps
@@ -172,6 +203,9 @@ func mappedTotals(c *Checkout, acp bool) []any {
 		amt := t.Amount / f
 		if amt < 0 {
 			amt = -amt
+		}
+		if !acp && (t.Type == "discount" || t.Type == "items_discount") {
+			amt = -amt // UCP since 2026-04-08: a discount is below zero («exclusiveMaximum: 0»); ACP writes the same sum above it
 		}
 		m := map[string]any{"type": n[0], "amount": amt}
 		if acp {

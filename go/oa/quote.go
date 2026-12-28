@@ -115,7 +115,8 @@ func VerifyQuote(site *Site, raw json.RawMessage, now time.Time) (map[string]any
 		}
 	}
 	exp, _ := q["expires"].(string)
-	if t, err := time.Parse(time.RFC3339, exp); err != nil || !now.Before(t) {
+	// past, or longer than a quote may live (with five minutes for clocks), is not a quote (bug 2076)
+	if t, err := time.Parse(time.RFC3339, exp); err != nil || !now.Before(t) || t.After(now.Add(MaxQuoteLife+5*time.Minute)) {
 		return nil, ErrQuote
 	}
 	return q, nil

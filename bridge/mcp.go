@@ -65,12 +65,19 @@ func (b *Bridge) mcpOut(c *Checkout) mcpCheckout {
 	out := mcpCheckout{ID: c.ID, Status: c.Status, Lines: c.Lines, Total: c.Total, Currency: c.Currency, Order: c.Order}
 	switch c.Status {
 	case "incomplete":
+		out.ContinueURL = c.Continue
 		out.Next = "Give the buyer's email or phone and the shipping address with update_checkout."
+		if c.Continue != "" {
+			out.Next = "Give the buyer continueUrl to finish on the store's own page, or first give their email and address with update_checkout."
+		}
 	case "requires_escalation":
-		out.ContinueURL = b.ContinueURL(c.ID)
+		out.ContinueURL = b.whereToFinish(c)
 		out.Next = "Give the buyer continueUrl: they type the code the store sends and pay on the store's own page."
+		if b.Source != nil || c.Continue != "" {
+			out.Next = "Give the buyer continueUrl: they finish and pay on the store's own page."
+		}
 	case "complete_in_progress":
-		out.ContinueURL = b.ContinueURL(c.ID)
+		out.ContinueURL = b.whereToFinish(c)
 		out.Next = "The buyer is paying on the store's page; get_checkout says when it is paid."
 	case "completed":
 		out.Next = "Paid."

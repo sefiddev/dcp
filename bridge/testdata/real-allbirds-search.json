@@ -1,0 +1,403 @@
+{
+ "jsonrpc": "2.0",
+ "id": 1,
+ "result": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{}"
+   }
+  ],
+  "structuredContent": {
+   "ucp": {
+    "version": "2026-08-25",
+    "status": "success"
+   },
+   "products": [
+    {
+     "id": "gid://shopify/Product/7199639601232",
+     "title": "Men's Wool Runner NZ - Dark Grey (Light Grey Sole)",
+     "description": {
+      "html": "Rethinking a classic isn’t easy, but breaking new ground rar"
+     },
+     "url": "https://www.allbirds.com/products/mens-wool-runner-nz",
+     "handle": "mens-wool-runner-nz",
+     "price_range": {
+      "min": {
+       "amount": 11000,
+       "currency": "USD"
+      },
+      "max": {
+       "amount": 11000,
+       "currency": "USD"
+      }
+     },
+     "list_price_range": {
+      "min": {
+       "amount": 0,
+       "currency": "USD"
+      },
+      "max": {
+       "amount": 0,
+       "currency": "USD"
+      }
+     },
+     "variants": [
+      {
+       "id": "gid://shopify/ProductVariant/41243558576208",
+       "sku": "A12012M080",
+       "title": "8",
+       "description": {
+        "html": "Rethinking a classic isn’t easy, but breaking new ground rar"
+       },
+       "price": {
+        "amount": 11000,
+        "currency": "USD"
+       },
+       "availability": {
+        "available": true
+       },
+       "options": [
+        {
+         "name": "Size",
+         "label": "8"
+        }
+       ],
+       "media": [
+        {
+         "type": "image",
+         "url": "https://cdn.shopify.com/s/files/1/1104/4168/files/A12012_25Q3_Wool-Runner-NZ-Dark-Grey-Light-Grey-Sole_PDP_LEFT__1.png?v=1754512329",
+         "alt_text": "Allbirds Men's Wool Runner NZ in Dark Grey with a Light Grey sole, side view"
+        }
+       ],
+       "requires": {
+        "shipping": true
+       },
+       "checkout_url": "https://weareallbirds.myshopify.com/cart/41243558576208:1"
+      },
+      {
+       "id": "gid://shopify/ProductVariant/41243558608976",
+       "sku": "A12012M085",
+       "title": "8.5",
+       "description": {
+        "html": "Rethinking a classic isn’t easy, but breaking new ground rar"
+       },
+       "price": {
+        "amount": 11000,
+        "currency": "USD"
+       },
+       "availability": {
+        "available": true
+       },
+       "options": [
+        {
+         "name": "Size",
+         "label": "8.5"
+        }
+       ],
+       "media": [
+        {
+         "type": "image",
+         "url": "https://cdn.shopify.com/s/files/1/1104/4168/files/A12012_25Q3_Wool-Runner-NZ-Dark-Grey-Light-Grey-Sole_PDP_LEFT__1.png?v=1754512329",
+         "alt_text": "Allbirds Men's Wool Runner NZ in Dark Grey with a Light Grey sole, side view"
+        }
+       ],
+       "requires": {
+        "shipping": true
+       },
+       "checkout_url": "https://weareallbirds.myshopify.com/cart/41243558608976:1"
+      },
+      {
+       "id": "gid://shopify/ProductVariant/41243558641744",
+       "sku": "A12012M090",
+       "title": "9",
+       "description": {
+        "html": "Rethinking a classic isn’t easy, but breaking new ground rar"
+       },
+       "price": {
+        "amount": 11000,
+        "currency": "USD"
+       },
+       "availability": {
+        "available": true
+       },
+       "options": [
+        {
+         "name": "Size",
+         "label": "9"
+        }
+       ],
+       "media": [
+        {
+         "type": "image",
+         "url": "https://cdn.shopify.com/s/files/1/1104/4168/files/A12012_25Q3_Wool-Runner-NZ-Dark-Grey-Light-Grey-Sole_PDP_LEFT__1.png?v=1754512329",
+         "alt_text": "Allbirds Men's Wool Runner NZ in Dark Grey with a Light Grey sole, side view"
+        }
+       ],
+       "requires": {
+        "shipping": true
+       },
+       "checkout_url": "https://weareallbirds.myshopify.com/cart/41243558641744:1"
+      }
+     ],
+     "options": [
+      {
+       "name": "Size",
+       "values": [
+        {
+         "label": "8"
+        },
+        {
+         "label": "8.5"
+        },
+        {
+         "label": "9"
+        },
+        {
+         "label": "9.5"
+        },
+        {
+         "label": "10"
+        },
+        {
+         "label": "10.5"
+        },
+        {
+         "label": "11"
+        },
+        {
+         "label": "11.5"
+        },
+        {
+         "label": "12"
+        },
+        {
+         "label": "12.5"
+        },
+        {
+         "label": "13"
+        },
+        {
+         "label": "13.5"
+        },
+        {
+         "label": "14"
+        },
+        {
+         "label": "15"
+        }
+       ]
+      }
+     ],
+     "media": [
+      {
+       "type": "image",
+       "url": "https://cdn.shopify.com/s/files/1/1104/4168/files/A12012_25Q3_Wool-Runner-NZ-Dark-Grey-Light-Grey-Sole_PDP_LEFT__1.png?v=1754512329",
+       "alt_text": "Allbirds Men's Wool Runner NZ in Dark Grey with a Light Grey sole, side view"
+      }
+     ],
+     "categories": [
+      {
+       "value": "gid://shopify/TaxonomyCategory/aa-8",
+       "taxonomy": "shopify"
+      }
+     ],
+     "gift_card": false
+    },
+    {
+     "id": "gid://shopify/Product/7199661752400",
+     "title": "Women's Wool Runner NZ - Natural Black (Natural Black Sole)",
+     "description": {
+      "html": "Rethinking a classic isn’t easy, but breaking new ground rar"
+     },
+     "url": "https://www.allbirds.com/products/womens-wool-runner-nz-natural-black",
+     "handle": "womens-wool-runner-nz-natural-black",
+     "price_range": {
+      "min": {
+       "amount": 11000,
+       "currency": "USD"
+      },
+      "max": {
+       "amount": 11000,
+       "currency": "USD"
+      }
+     },
+     "list_price_range": {
+      "min": {
+       "amount": 0,
+       "currency": "USD"
+      },
+      "max": {
+       "amount": 0,
+       "currency": "USD"
+      }
+     },
+     "variants": [
+      {
+       "id": "gid://shopify/ProductVariant/41243659927632",
+       "sku": "A12018W050",
+       "title": "5",
+       "description": {
+        "html": "Rethinking a classic isn’t easy, but breaking new ground rar"
+       },
+       "price": {
+        "amount": 11000,
+        "currency": "USD"
+       },
+       "availability": {
+        "available": true
+       },
+       "options": [
+        {
+         "name": "Size",
+         "label": "5"
+        }
+       ],
+       "media": [
+        {
+         "type": "image",
+         "url": "https://cdn.shopify.com/s/files/1/1104/4168/files/A12009_25Q3_Wool_Runner_NZ_Natural_Black_Natural_Black_Sole_PDP_LEFT_722d0fa8-2302-4608-8fb9-5546367a278e.png?v=1753733930",
+         "alt_text": "Allbirds Women's Wool Runner NZ in Natural Black with a matching sole, side view"
+        }
+       ],
+       "requires": {
+        "shipping": true
+       },
+       "checkout_url": "https://weareallbirds.myshopify.com/cart/41243659927632:1"
+      },
+      {
+       "id": "gid://shopify/ProductVariant/41243659960400",
+       "sku": "A12018W055",
+       "title": "5.5",
+       "description": {
+        "html": "Rethinking a classic isn’t easy, but breaking new ground rar"
+       },
+       "price": {
+        "amount": 11000,
+        "currency": "USD"
+       },
+       "availability": {
+        "available": true
+       },
+       "options": [
+        {
+         "name": "Size",
+         "label": "5.5"
+        }
+       ],
+       "media": [
+        {
+         "type": "image",
+         "url": "https://cdn.shopify.com/s/files/1/1104/4168/files/A12009_25Q3_Wool_Runner_NZ_Natural_Black_Natural_Black_Sole_PDP_LEFT_722d0fa8-2302-4608-8fb9-5546367a278e.png?v=1753733930",
+         "alt_text": "Allbirds Women's Wool Runner NZ in Natural Black with a matching sole, side view"
+        }
+       ],
+       "requires": {
+        "shipping": true
+       },
+       "checkout_url": "https://weareallbirds.myshopify.com/cart/41243659960400:1"
+      },
+      {
+       "id": "gid://shopify/ProductVariant/41243659993168",
+       "sku": "A12018W060",
+       "title": "6",
+       "description": {
+        "html": "Rethinking a classic isn’t easy, but breaking new ground rar"
+       },
+       "price": {
+        "amount": 11000,
+        "currency": "USD"
+       },
+       "availability": {
+        "available": true
+       },
+       "options": [
+        {
+         "name": "Size",
+         "label": "6"
+        }
+       ],
+       "media": [
+        {
+         "type": "image",
+         "url": "https://cdn.shopify.com/s/files/1/1104/4168/files/A12009_25Q3_Wool_Runner_NZ_Natural_Black_Natural_Black_Sole_PDP_LEFT_722d0fa8-2302-4608-8fb9-5546367a278e.png?v=1753733930",
+         "alt_text": "Allbirds Women's Wool Runner NZ in Natural Black with a matching sole, side view"
+        }
+       ],
+       "requires": {
+        "shipping": true
+       },
+       "checkout_url": "https://weareallbirds.myshopify.com/cart/41243659993168:1"
+      }
+     ],
+     "options": [
+      {
+       "name": "Size",
+       "values": [
+        {
+         "label": "5"
+        },
+        {
+         "label": "5.5"
+        },
+        {
+         "label": "6"
+        },
+        {
+         "label": "6.5"
+        },
+        {
+         "label": "7"
+        },
+        {
+         "label": "7.5"
+        },
+        {
+         "label": "8"
+        },
+        {
+         "label": "8.5"
+        },
+        {
+         "label": "9"
+        },
+        {
+         "label": "9.5"
+        },
+        {
+         "label": "10"
+        },
+        {
+         "label": "10.5"
+        },
+        {
+         "label": "11"
+        }
+       ]
+      }
+     ],
+     "media": [
+      {
+       "type": "image",
+       "url": "https://cdn.shopify.com/s/files/1/1104/4168/files/A12009_25Q3_Wool_Runner_NZ_Natural_Black_Natural_Black_Sole_PDP_LEFT_722d0fa8-2302-4608-8fb9-5546367a278e.png?v=1753733930",
+       "alt_text": "Allbirds Women's Wool Runner NZ in Natural Black with a matching sole, side view"
+      }
+     ],
+     "categories": [
+      {
+       "value": "gid://shopify/TaxonomyCategory/aa-8",
+       "taxonomy": "shopify"
+      }
+     ],
+     "gift_card": false
+    }
+   ],
+   "pagination": {
+    "has_next_page": true,
+    "cursor": "eyJncmFwaHFsX2N1cnNvciI6ImV5SndZV2RsSWpveUxDSnNZWE4wWDJsa0lqbzNNVGs1TmpZeE56VXlOREF3TENKeVpYWmxjbk5sSWpwMGNuVmxMQ0p2Wm1aelpYUWlPakY5IiwicGFnZSI6Mn0="
+   },
+   "messages": []
+  },
+  "isError": false
+ }
+}

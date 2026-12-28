@@ -1,0 +1,286 @@
+{
+  "about": "Spec §4.0: requests signed with RFC 9421 in DCP's profile. A receiver at time «now» that knows the agent below takes the ones with ok true and refuses the rest. rfc9421_b26 is RFC 9421's own Ed25519 example (Appendix B.2.6), for the signature base alone. Test keys: they protect nothing.",
+  "agent": {
+    "jwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "x": "ANBaHR6iUTltVXr71FiLPG2Z2-uXL-0QoyVi6ibc3Po",
+      "kid": "R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY",
+      "use": "sig",
+      "alg": "EdDSA"
+    },
+    "seed": "0708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526",
+    "url": "https://agent.example/.well-known/open-action.json"
+  },
+  "cases": [
+    {
+      "name": "a good request",
+      "ok": true,
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:oHzuUQkDfuU7RXKvVGBayXoMKEoCq7VTYDUtqfxZXOFB0RSVcYUU5yGYiyZNkgk3hhsuluE4bTrQWjiYopHVAA==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      },
+      "base": "\"@method\": POST\n\"@authority\": shop.example\n\"@path\": /dcp\n\"content-digest\": sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:\n\"signature-agent\": \"https://agent.example/.well-known/open-action.json\"\n\"@signature-params\": (\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"dcp\""
+    },
+    {
+      "name": "the body was changed",
+      "ok": false,
+      "why": "content-digest is not the body's",
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:oHzuUQkDfuU7RXKvVGBayXoMKEoCq7VTYDUtqfxZXOFB0RSVcYUU5yGYiyZNkgk3hhsuluE4bTrQWjiYopHVAA==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"teapot\"}}}"
+      }
+    },
+    {
+      "name": "the body and its digest were changed",
+      "ok": false,
+      "why": "the signature covers the digest",
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:uS+0s5wc7CrNiGtdZOfaU69HK2wva9mqYHDSF6dZn0E=:",
+          "content-type": "application/json",
+          "signature": "sig1=:oHzuUQkDfuU7RXKvVGBayXoMKEoCq7VTYDUtqfxZXOFB0RSVcYUU5yGYiyZNkgk3hhsuluE4bTrQWjiYopHVAA==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"teapot\"}}}"
+      }
+    },
+    {
+      "name": "sent to another shop",
+      "ok": false,
+      "why": "the signature covers the authority",
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "other.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:oHzuUQkDfuU7RXKvVGBayXoMKEoCq7VTYDUtqfxZXOFB0RSVcYUU5yGYiyZNkgk3hhsuluE4bTrQWjiYopHVAA==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      }
+    },
+    {
+      "name": "sent to another path",
+      "ok": false,
+      "why": "the signature covers the path",
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/admin",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:oHzuUQkDfuU7RXKvVGBayXoMKEoCq7VTYDUtqfxZXOFB0RSVcYUU5yGYiyZNkgk3hhsuluE4bTrQWjiYopHVAA==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      }
+    },
+    {
+      "name": "another agent's name",
+      "ok": false,
+      "why": "that agent has another key, and the signature covers the name",
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:oHzuUQkDfuU7RXKvVGBayXoMKEoCq7VTYDUtqfxZXOFB0RSVcYUU5yGYiyZNkgk3hhsuluE4bTrQWjiYopHVAA==:",
+          "signature-agent": "\"https://other.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      }
+    },
+    {
+      "name": "two minutes old",
+      "ok": false,
+      "why": "a signature is good for 60 seconds",
+      "now": 1800000120,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:oHzuUQkDfuU7RXKvVGBayXoMKEoCq7VTYDUtqfxZXOFB0RSVcYUU5yGYiyZNkgk3hhsuluE4bTrQWjiYopHVAA==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      }
+    },
+    {
+      "name": "from the future",
+      "ok": false,
+      "why": "created is ten minutes ahead",
+      "now": 1799999400,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:oHzuUQkDfuU7RXKvVGBayXoMKEoCq7VTYDUtqfxZXOFB0RSVcYUU5yGYiyZNkgk3hhsuluE4bTrQWjiYopHVAA==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      }
+    },
+    {
+      "name": "a key the agent does not publish",
+      "ok": false,
+      "why": "keyid is not the agent's",
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:aDKH9O5sYcbVngeq6LTNsBjfrkzmu+E1xKyLBPstpwyTew0UN7IsQhnV7b/eO2d94zE1tNNiZDHyDC5JJbc/AA==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"r52qtso7SFRRDI3vJXzS-y1OFvRBWbvLxm6DjdnlpYA\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      }
+    },
+    {
+      "name": "another protocol's tag",
+      "ok": false,
+      "why": "tag is not dcp",
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:8a1UNhUH1K5vk6rcTpLC8keCXWOvk2jCKooZBMe5aIQp4fG2ncE2UBlpD2CbW5M+Mse7T9s4tLqIRJTihz+4Dg==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"web-bot-auth\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      }
+    },
+    {
+      "name": "the body is not covered",
+      "ok": false,
+      "why": "content-digest is missing from the signature",
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:pB60oB5F3gY5t6TRajA860qjFMtn+koDE49wU70v6OjJjIXeLWihr299NnRQ2uwzUZpI1+db7Reca6Xf8D19DQ==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      }
+    },
+    {
+      "name": "the agent's name is not covered",
+      "ok": false,
+      "why": "signature-agent is missing from the signature",
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:Jha2vA+bTadW7sJckUY7lIXmgTcC9i+aHY0pgfSOLTVLS6te68wVgPD5YuFgRp81dXFtGDxoXeAp+Qv14HEuAA==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      }
+    },
+    {
+      "name": "an alg parameter",
+      "ok": false,
+      "why": "the key says the algorithm; the profile has no alg",
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature": "sig1=:W53uNOW/B3N7k09irN01zgYc5BLGh4LeNjy493fZlHf9ZYzsLa5d1bQE4XC/VJp/2RZYBNY5pE/KKh1pETI2Ag==:",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\"",
+          "signature-input": "sig1=(\"@method\" \"@authority\" \"@path\" \"content-digest\" \"signature-agent\");created=1800000000;expires=1800000060;keyid=\"R45eDewlaX4hoxJM4HiJMXGCCSNmfOD4c3-DVc-MoaY\";alg=\"ed25519\";tag=\"dcp\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      }
+    },
+    {
+      "name": "no signature",
+      "ok": false,
+      "why": "Signature and Signature-Input are missing",
+      "now": 1800000005,
+      "request": {
+        "method": "POST",
+        "authority": "shop.example",
+        "path": "/dcp",
+        "headers": {
+          "content-digest": "sha-256=:PVFKBcFqEln39mmgKol+ha3G/NXh155r7OZiYLxeZLs=:",
+          "content-type": "application/json",
+          "signature-agent": "\"https://agent.example/.well-known/open-action.json\""
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"products.search\",\"arguments\":{\"q\":\"kettle\"}}}"
+      }
+    }
+  ],
+  "rfc9421_b26": {
+    "base": "\"date\": Tue, 20 Apr 2021 02:07:55 GMT\n\"@method\": POST\n\"@path\": /foo\n\"@authority\": example.com\n\"content-type\": application/json\n\"content-length\": 18\n\"@signature-params\": (\"date\" \"@method\" \"@path\" \"@authority\" \"content-type\" \"content-length\");created=1618884473;keyid=\"test-key-ed25519\"",
+    "public_key": "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs",
+    "signature": "wqcAqbmYJ2ji2glfAMaRy4gruYYnx2nEFN2HN6jrnDnQCK1u02Gb04v9EDgwUPiu4A0w6vuQv5lIp5WPpBKRCw=="
+  }
+}

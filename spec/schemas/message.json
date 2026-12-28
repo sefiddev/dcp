@@ -2,10 +2,10 @@
  "type": "object", "required": ["type", "text"],
  "properties": {
   "type": {"enum": ["info", "warning", "error"]},
-  "code": {"type": "string"},
-  "text": {"type": "string", "minLength": 1},
+  "code": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"},
+  "text": {"type": "string", "minLength": 1, "maxLength": 2000},
   "severity": {"enum": ["recoverable", "requires_buyer_input", "requires_buyer_review", "unrecoverable"]},
   "presentation": {"enum": ["notice", "disclosure"]},
-  "path": {"type": "string", "pattern": "^\\$"},
-  "url": {"type": "string", "pattern": "^https://"}
+  "path": {"type": "string", "maxLength": 200, "pattern": "^\\$((\\.[A-Za-z_][A-Za-z0-9_]*)|(\\[[0-9]+\\]))*$"},
+  "url": {"type": "string", "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?([/?#][^\\s\\x00-\\x1f\\x7f]*)?$"}
  }}

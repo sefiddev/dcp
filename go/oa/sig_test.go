@@ -238,7 +238,7 @@ func TestSignedReceipt(t *testing.T) {
 	}
 }
 
-// 2026-12-12: Ketab-e Jam's document offered the standard road, but its CDN dropped the Signature headers, so the
+// 2026-12-12: a bookshop's document offered the standard road, but its CDN dropped the Signature headers, so the
 // store read signed calls as plain and refused them (-32010). The client goes back to the sealed session for that site.
 func TestSignedRoadFallsBackWhenHeadersAreDropped(t *testing.T) {
 	w := signedWorld(t)
