@@ -2,6 +2,20 @@
 
 Dates are when it was written; the specification puts the date beside the words themselves. Version 1 only grows, so nothing here breaks a store or an agent built before it, unless a line says so.
 
+## 2026-12-29
+
+**Fixed, in all three SDKs** (found by reviewing the WordPress plugin as a stranger would)
+
+- A used signature is known by its bytes. It was known by the header's text, so the same signature with base64's unused bits changed, or with a second signature beside it, passed again as a new one.
+- It is remembered for 130 seconds. It was remembered for 60, and a signature made by a clock running ahead could pass again after that.
+- A signed question about a person is answered once. Any call marked `read` could be asked again with the same signature within its minute, and on this road the answer is plain JSON. Public product reads may still be repeated (§4.0).
+- Requests are numbered by chance and not from 1, so two processes of one agent never send the same signature.
+
+**Fixed in PHP**
+
+- `@authority` is checked against the store's own published host, not the request's `Host` header.
+- Two copies of one keyed pipeline that arrive together run once; the second waits, then says busy.
+
 ## 2026-12-27
 
 **For the other side that does not speak DCP**

@@ -483,9 +483,10 @@ func (s *Server) serveSigned(ctx context.Context, w http.ResponseWriter, r *http
 		_ = json.NewEncoder(w).Encode(rpcErr(nil, CodeRefused, "signature refused"))
 		return
 	}
-	// a write is refused the second time its signature is seen; a read is answered again (the answer goes to the
-	// same agent over TLS, a replay changes nothing), so most of a store's day keeps no record at all
-	if s.Replay != nil && (s.GuardReads || !s.readOnly(body)) && s.Replay.Seen(agent, sigID, SigWindow) {
+	// a signature is good once: the answer on this road is plain JSON, so somebody who kept a signed question about a
+	// person must not get its answer again. Only what anybody may ask unsigned is answered every time, and that is
+	// most of a store's day, which keeps no record at all
+	if s.Replay != nil && (s.GuardReads || !s.openRead(body)) && s.Replay.Seen(agent, sigID, SigKeep) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(rpcErr(nil, CodeRefused, "signature already used"))
@@ -983,6 +984,17 @@ func (s *Server) keepSession(ctx context.Context, sess *oacrypto.Session, agent 
 // readOnly says whether a sealed request only reads (§4.5): discovery's own methods, a tool marked read, a pipeline of
 // tools marked read. Anything else, or anything unreadable, counts as a write.
 func (s *Server) readOnly(plain []byte) bool {
+	return s.only(plain, func(t *Tool) bool { return t.Meta.Read })
+}
+
+// openRead says whether a signed request asks only what anybody may ask unsigned (§4.0): discovery's own methods, a
+// public tool marked read, a pipeline of those.
+func (s *Server) openRead(plain []byte) bool {
+	return s.only(plain, func(t *Tool) bool { return t.Meta.Read && t.Meta.Public })
+}
+
+// only says whether a request calls nothing but discovery's own methods and tools that pass.
+func (s *Server) only(plain []byte, pass func(*Tool) bool) bool {
 	var req struct {
 		Method string `json:"method"`
 		Params struct {
@@ -995,7 +1007,7 @@ func (s *Server) readOnly(plain []byte) bool {
 	if json.Unmarshal(plain, &req) != nil {
 		return false
 	}
-	read := func(name string) bool { t := s.byName[name]; return t != nil && t.Meta.Read }
+	read := func(name string) bool { t := s.byName[name]; return t != nil && pass(t) }
 	switch req.Method {
 	case "tools/list", "resources/list", "resources/read", "ping", "events/list", "events/poll":
 		return true

@@ -21,6 +21,7 @@
     "files": [
       "src/Canon.php",
       "src/Crypto.php",
+      "src/FileTicketKeys.php",
       "src/Server.php",
       "src/OwnTools.php",
       "src/Client.php",

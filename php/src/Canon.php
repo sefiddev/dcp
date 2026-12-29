@@ -55,7 +55,7 @@ final class Canon
                 if ($t >= 0 && $stack[$t][0] && $stack[$t][1]) {
                     $key = substr($json, $i + 1, $j - $i - 1);
                     if ($esc) { $k = json_decode(substr($json, $i, $j - $i + 1)); if (!is_string($k)) return; $key = $k; }
-                    if (isset($stack[$t][2][$key])) throw new \InvalidArgumentException('dcp: a key twice in one JSON object: ' . $key);
+                    if (isset($stack[$t][2][$key])) throw new \InvalidArgumentException('dcp: a key twice in one JSON object');
                     $stack[$t][2][$key] = true;
                     $stack[$t][1] = false;
                 }
@@ -67,7 +67,7 @@ final class Canon
                     $num = substr($json, $i, $j - $i);
                     if (strpbrk($num, '.eE') === false) {
                         $digits = ltrim(ltrim($num, '-'), '0');
-                        if (strlen($digits) >= 16 && self::number((float) $digits) !== $digits) throw new \InvalidArgumentException('dcp: an integer a double cannot hold exactly: ' . $num);
+                        if (strlen($digits) >= 16 && self::number((float) $digits) !== $digits) throw new \InvalidArgumentException('dcp: an integer a double cannot hold exactly');
                     }
                 }
                 $i = $j - 1;

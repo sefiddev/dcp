@@ -57,7 +57,6 @@ export class OpenActionClient {
   private sessions = new Map<string, Session>();
   /** §4.8: each site's session ticket, when it gave one */
   private tickets = new Map<string, string>();
-  private id = 0;
   private readonly f: typeof fetch;
 
   constructor(private readonly o: ClientOptions) {
@@ -139,7 +138,10 @@ export class OpenActionClient {
         },
       };
     }
-    return JSON.stringify({ jsonrpc: "2.0", id: ++this.id, method, params });
+    // by chance, not a counter: a signature is good once and Ed25519 signs the same bytes the same way, so two clients of
+    // one agent that both asked «1» in one second would have sent the same signature
+    const id = Math.floor(Math.random() * 2 ** 52) + 1;
+    return JSON.stringify({ jsonrpc: "2.0", id, method, params });
   }
 
   private static decode(text: string): unknown {

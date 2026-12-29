@@ -8,13 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sefiddev/dcp/go/oacrypto"
@@ -73,7 +73,6 @@ type Client struct {
 
 	mu       sync.Mutex
 	sites    map[string]*Site
-	nextID   atomic.Int64
 	sessions map[string]*oacrypto.Session
 	tickets  map[string]string    // each site's session ticket, when it gave one (§4.8)
 	issued   map[string]time.Time // the newest issued accepted per site: an older document is refused
@@ -346,7 +345,9 @@ func (c *Client) request(method string, params any) ([]byte, error) {
 			return nil, err
 		}
 	}
-	id := strconv.FormatInt(c.nextID.Add(1), 10)
+	// by chance, not a counter: a signature is good once and Ed25519 signs the same bytes the same way, so two processes
+	// of one agent that both asked «1» in one second would have sent the same signature
+	id := strconv.FormatInt(rand.Int64N(1<<52)+1, 10)
 	return json.Marshal(Request{JSONRPC: "2.0", ID: json.RawMessage(id), Method: method, Params: p})
 }
 

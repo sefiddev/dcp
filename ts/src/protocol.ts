@@ -4,7 +4,7 @@
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { canonicalOf, canonicalWithout, checkJSON } from "./canon.ts";
-import { jwkOf, SIG_PROFILE, SIG_WINDOW_S, signJWS, TYP_IDENTITY, TYP_RECEIPT, verifyJWS, verifyRequest } from "./sig.ts";
+import { jwkOf, SIG_KEEP_S, SIG_PROFILE, signJWS, TYP_IDENTITY, TYP_RECEIPT, verifyJWS, verifyRequest } from "./sig.ts";
 import {
   acceptHello,
   acceptSession,
@@ -582,8 +582,9 @@ export class OpenActionServer {
         return json(rpcErr(null, Code.refused, "signature refused"), 401);
       }
       const text = strictText(buf);
-      // a write is refused the second time its signature is seen; a read is answered again
-      if (!this.readOnly(text) && (await this.o.replay.seen(signer, sigId, SIG_WINDOW_S))) return json(rpcErr(null, Code.refused, "signature already used"), 401);
+      // a signature is good once: the answer on this road is plain JSON, so somebody who kept a signed question about a
+      // person must not get its answer again. Only what anybody may ask unsigned is answered every time
+      if (!this.readOnly(text, true) && (await this.o.replay.seen(signer, sigId, SIG_KEEP_S))) return json(rpcErr(null, Code.refused, "signature already used"), 401);
       return json(await this.handle(text, true, signer, req.headers.get("mcp-protocol-version") ?? "", path));
     }
     if (req.headers.get("content-type") !== SEALED_TYPE) {
@@ -759,15 +760,19 @@ export class OpenActionServer {
     await this.o.sessions.put(session.store(), agent);
   }
 
-  /** §4.5: whether a sealed request only reads (a tool marked read, a pipeline of them, tools/list, resources, ping). */
-  private readOnly(plain: string): boolean {
+  /** §4.5: whether a sealed request only reads (a tool marked read, a pipeline of them, tools/list, resources, ping).
+   *  open: whether it also asks only what anybody may ask unsigned, public tools alone (§4.0, a signed request). */
+  private readOnly(plain: string, open = false): boolean {
     let r: { method?: string; params?: { name?: string; steps?: { name?: string }[] } };
     try {
       r = JSON.parse(plain);
     } catch {
       return false;
     }
-    const read = (n?: string) => !!(n && this.tools.get(n)?.meta.read);
+    const read = (n?: string) => {
+      const m = n ? this.tools.get(n)?.meta : undefined;
+      return !!m?.read && (!open || !!m.public);
+    };
     switch (r?.method) {
       case "tools/list":
       case "resources/list":

@@ -11,6 +11,8 @@ import type { Identity, PublicIdentity } from "./crypto.ts";
 export const SIG_PROFILE = "rfc9421";
 export const SIG_TAG = "dcp";
 export const SIG_WINDOW_S = 60;
+/** How long a used signature is remembered: longer than one can still pass (the window, a clock a minute ahead, the skew). */
+export const SIG_KEEP_S = 2 * SIG_WINDOW_S + 10;
 /** The signature label, as the Go SDK and RFC 9421's own examples name it. */
 export const SIG_LABEL = "sig1";
 export const TYP_IDENTITY = "dcp-identity+jwt";
@@ -86,6 +88,9 @@ export async function verifyRequest(method: string, url: string, headers: Header
   if (headers.get("content-digest") !== contentDigest(body)) throw new Error("open action: the body is not the one signed");
   const h: Record<string, string> = {};
   headers.forEach((v, k) => (h[k.toLowerCase()] = v));
+  // the replay record is made from the signature's bytes, never from the header's text: base64's unused bits, a
+  // parameter or another signature beside ours change the text and leave the signature as valid as it was
+  let used: Uint8Array | null = null;
   const ok = await httpbis.verifyMessage(
     {
       keyLookup: async (p) => {
@@ -93,7 +98,11 @@ export async function verifyRequest(method: string, url: string, headers: Header
         const pub = await lookup(signer, kid);
         if (!pub || jwkOf(pub).kid !== kid) return null;
         const raw = pub.ed25519();
-        return { id: kid, algs: ["ed25519"], verify: async (data: Buffer, sig: Buffer) => ed25519.verify(sig, data, raw) };
+        return { id: kid, algs: ["ed25519"], verify: async (data: Buffer, sig: Buffer) => {
+            if (sig.length !== 64 || !ed25519.verify(sig, data, raw)) return false;
+            used = Uint8Array.from(sig);
+            return true;
+          } };
       },
       requiredFields: FIELDS,
       requiredParams: PARAMS,
@@ -102,8 +111,8 @@ export async function verifyRequest(method: string, url: string, headers: Header
     },
     { method, url, headers: h },
   );
-  if (!ok) throw new Error("open action: signature refused");
-  const sigId = Buffer.from(sha256(enc.encode(headers.get("signature") ?? ""))).subarray(0, 16).toString("hex");
+  if (!ok || !used) throw new Error("open action: signature refused");
+  const sigId = Buffer.from(sha256(used)).subarray(0, 16).toString("hex");
   return { signer, sigId };
 }
 

@@ -38,12 +38,14 @@ final class Client
     {
         if (isset($this->sites[$docURL])) return $this->sites[$docURL];
         list($status, , $text) = $this->http('GET', $docURL, array(), '');
-        if ($status !== 200) throw new OAError('open', 'discovery HTTP ' . $status);
+        if ($status !== 200) throw new OAError('open', 'discovery HTTP ' . (int) $status);
         $pin = call_user_func($this->o['pinGet'], $docURL);
         try {
             $doc = Protocol::verifyDocument($text, $pin ? PublicIdentity::parse($pin['alg'], $pin['pub']) : null);
         } catch (\Throwable $e) {
-            throw new OAError('bad-signature', $pin ? "the party's key changed; confirm it" : $e->getMessage());
+            if ($pin || !$e instanceof OAError) throw new OAError('bad-signature', $pin ? "the party's key changed; confirm it" : 'the discovery document could not be read');
+            $e->kind = 'bad-signature';
+            throw $e;
         }
         // §3.3 (2026-12-21): the same checks as the Go and TS clients (bugs 1476, 1477, 1482, 1489)
         $issued = (string) ($doc['issued'] ?? '');
@@ -83,15 +85,20 @@ final class Client
             $meta['io.modelcontextprotocol/clientInfo'] = array('name' => $this->o['clientName'] ?? 'open-action-php', 'version' => '1');
             $params['_meta'] = $meta;
         }
-        static $id = 0;
-        return Protocol::jsonText(array('jsonrpc' => '2.0', 'id' => ++$id, 'method' => $method, 'params' => $params));
+        // by chance, not a counter: a signature is good once and Ed25519 signs the same bytes the same way, so two PHP
+        // requests that both asked «1» in one second would have sent the same signature
+        $id = random_int(1, PHP_INT_SIZE === 8 ? 1 << 52 : PHP_INT_MAX);
+        return Protocol::jsonText(array('jsonrpc' => '2.0', 'id' => $id, 'method' => $method, 'params' => $params));
     }
 
     private static function decode($text)
     {
         $r = json_decode($text, true);
         if (!is_array($r)) throw new OAError('open', 'bad answer');
-        if (isset($r['error'])) throw new RpcError((int) $r['error']['code'], (string) $r['error']['message']);
+        if (isset($r['error'])) {
+            $refused = new RpcError((int) ($r['error']['code'] ?? 0), (string) ($r['error']['message'] ?? ''));
+            throw $refused;
+        }
         return $r['result'];
     }
 
@@ -168,7 +175,7 @@ final class Client
         $body = $this->request('tools/call', $params);
         $path = (string) parse_url($doc['endpoint'], PHP_URL_PATH);
         if (($this->o['road'] ?? '') !== 'sealed' && ($doc['signatures'] ?? '') === Sig::PROFILE) {
-            // the standard road (decision 0257): RFC 9421 signed as this party, over TLS, answered in plain JSON
+            // the standard road: RFC 9421 signed as this party, over TLS, answered in plain JSON
             $host = (string) parse_url($doc['endpoint'], PHP_URL_HOST);
             $port = parse_url($doc['endpoint'], PHP_URL_PORT);
             $h = Sig::sign($this->o['identity'], $this->o['agentURL'], 'POST', $port ? $host . ':' . $port : $host, $path === '' ? '/' : $path, $body);
@@ -204,7 +211,8 @@ final class RpcError extends \RuntimeException
 
     public function __construct($code, $message)
     {
-        parent::__construct('open action: ' . $code . ' ' . $message);
+        // the other party wrote these words: one line of plain text, no markup, not longer than a sentence
+        parent::__construct('open action: ' . $code . ' ' . mb_substr(trim(preg_replace('/<[^>]*>?|[\x00-\x20\x7f]+/', ' ', $message)), 0, 300));
         $this->rpcCode = $code;
     }
 }

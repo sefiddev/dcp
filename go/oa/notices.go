@@ -171,7 +171,7 @@ func (c *Client) ReceiveNotice(r *http.Request, guard oacrypto.ReplayGuard) (*No
 		if err != nil || json.Unmarshal(body, &n) != nil || n.Site != signer {
 			return nil, nil, ErrNotice
 		}
-		if guard != nil && guard.Seen(signer, sigID, SigWindow) {
+		if guard != nil && guard.Seen(signer, sigID, SigKeep) {
 			return nil, nil, ErrNotice
 		}
 	} else if r.Header.Get("Content-Type") == SealedType {

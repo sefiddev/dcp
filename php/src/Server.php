@@ -203,7 +203,7 @@ final class Protocol
 
 final class Server
 {
-    /** this request came on the standard road (decision 0257) */
+    /** this request came on the standard road */
     private $signedRoad = false;
     private $o;
     private $tools = array();
@@ -257,7 +257,7 @@ final class Server
             if (!empty($this->o['interventions'])) $doc['interventions'] = array_values($this->o['interventions']); // §3.4
             // a business that speaks DCP 1.0's fast path (§13) says so, signed with the rest; an agent uses it only then
             if ($this->full()) $doc['dcp'] = '1';
-            // the standard road (decision 0257): RFC 9421 signatures over TLS, the key as a JWK named by its thumbprint
+            // the standard road: RFC 9421 signatures over TLS, the key as a JWK named by its thumbprint
             $doc['signatures'] = Sig::PROFILE;
             $doc['signing_keys'] = array(Sig::jwk($this->o['identity']->ed25519Public()));
             $identity = $this->o['identity'];
@@ -271,7 +271,7 @@ final class Server
 
     /**
      * The discovery answer [status, headers, body] with the document's ETag; give the request's If-None-Match and an
-     * agent that has the document already gets 304 and no body, about 0.3 kB in place of 9 kB (decision 0251).
+     * agent that has the document already gets 304 and no body, about 0.3 kB in place of 9 kB.
      */
     public function discoveryResponse($ifNoneMatch = '')
     {
@@ -349,10 +349,10 @@ final class Server
         $origin = $headers['origin'] ?? '';
         if ($origin !== '' && !in_array($origin, $this->o['allowOrigins'] ?? array(), true)) return array(403, array(), 'origin not allowed');
         if (isset($headers['signature-input'])) {
-            // the standard road (decision 0257): RFC 9421 signed, over TLS, answered in plain JSON; nothing kept per agent
+            // the standard road: RFC 9421 signed, over TLS, answered in plain JSON; nothing kept per agent
             $agents = $this->o['agents'];
             try {
-                list($signer, $sigId) = Sig::verify('POST', (string) ($headers['host'] ?? ''), $path, $headers, $body, function ($url, $kid) use ($agents) {
+                list($signer, $sigId) = Sig::verify('POST', $this->authority((string) ($headers['host'] ?? '')), $path, $headers, $body, function ($url, $kid) use ($agents) {
                     $a = call_user_func($agents, $url);
                     return is_array($a) ? ($a['sign'] ?? null) : null;
                 });
@@ -360,8 +360,9 @@ final class Server
                 $this->log('warning', 'open action: signature refused: ' . $e->getMessage());
                 return self::json(401, self::err(null, Protocol::E_REFUSED, 'signature refused'));
             }
-            // a write is refused the second time its signature is seen; a read is answered again
-            if (isset($this->o['seen']) && !$this->readOnly($body) && call_user_func($this->o['seen'], $signer, $sigId, Sig::WINDOW)) {
+            // a signature is good once: on this road the answer is plain JSON, so somebody who kept a signed question
+            // about a person must not get its answer again. Only what anybody may ask unsigned is answered every time.
+            if (isset($this->o['seen']) && !$this->openRead($body) && call_user_func($this->o['seen'], $signer, $sigId, Sig::KEEP)) {
                 return self::json(401, self::err(null, Protocol::E_REFUSED, 'signature already used'));
             }
             $this->signedRoad = true;
@@ -461,7 +462,7 @@ final class Server
                 case 'ping':
                     return self::ok($id, new \stdClass());
                 case 'initialize':
-                    $asked = (string) ($p['protocolVersion'] ?? '');
+                    $asked = self::word($p['protocolVersion'] ?? '');
                     $v = in_array($asked, Protocol::LEGACY_VERSIONS, true) || $asked === Protocol::MCP_VERSION ? $asked : Protocol::LEGACY_VERSIONS[0];
                     return self::ok($id, array('protocolVersion' => $v, 'capabilities' => $this->capabilities(), 'serverInfo' => array('name' => $this->o['name'], 'version' => $this->o['version'] ?? '1')));
                 case 'server/discover':
@@ -505,10 +506,10 @@ final class Server
         $params = json_decode($text, false);
         $raw = isset($params->params) ? Protocol::jsonText($params->params) : '{}';
         $req = json_decode($raw, true);
-        $kem = $this->o['kems'][(string) ($req['kid'] ?? '')] ?? null;
+        $kem = $this->o['kems'][self::word($req['kid'] ?? '')] ?? null;
         if (!$kem) return self::err($id, Protocol::E_REFUSED, 'unknown kid');
-        if (($wait = $this->limited((string) ($req['agent'] ?? ''))) > 0) return self::tooMany($id, $wait); // §4.9
-        $a = call_user_func($this->o['agents'], (string) ($req['agent'] ?? ''));
+        if (($wait = $this->limited(self::word($req['agent'] ?? ''))) > 0) return self::tooMany($id, $wait); // §4.9
+        $a = call_user_func($this->o['agents'], self::word($req['agent'] ?? ''));
         if (!$a) return self::err($id, Protocol::E_REFUSED, 'unknown agent');
         try {
             $must = Crypto::needHybrid($this->pq, $this->o['identity']->hybrid() && $kem->hybrid(), $a['pq'], $a['hybrid']);
@@ -521,9 +522,15 @@ final class Server
         }
     }
 
+    /** A caller's word as text: a list or an object where a word belongs is no word. */
+    private static function word($v)
+    {
+        return is_scalar($v) ? (string) $v : '';
+    }
+
     private function call($id, array $p, $text, $sealed, $agent)
     {
-        $t = $this->tools[(string) ($p['name'] ?? '')] ?? null;
+        $t = $this->tools[self::word($p['name'] ?? '')] ?? null;
         if (!$t) return self::err($id, Protocol::E_INVALID_PARAMS, 'unknown tool');
         $meta = isset($p['_meta']) && is_array($p['_meta']) ? $p['_meta'] : array();
         if (!$sealed && empty($t['meta']['public'])) return self::err($id, Protocol::E_SESSION_NEEDED, 'this tool needs a sealed session');
@@ -537,7 +544,7 @@ final class Server
             $obj = json_decode($text, false);
             $idv = $obj->params->_meta->{Protocol::META_IDENTITY};
             if (is_string($idv)) {
-                // the standard road (decision 0257): the identity as a JWS the agent signed; nothing is held for it
+                // the standard road: the identity as a JWS the agent signed; nothing is held for it
                 try {
                     $call['identity'] = Sig::verifyClaimsJWS($idv, $a['sign'], $this->o['host']);
                 } catch (\Throwable $e) {
@@ -670,7 +677,7 @@ final class Server
             $body = Canon::text('{"agent":' . Protocol::jsonText($agent) . ',"arguments":' . $argsJson . ',"business":' . Protocol::jsonText($this->o['host'])
                 . ',"result":' . Protocol::jsonText($res['structuredContent']) . ',"time":' . $time . ',"tool":' . Protocol::jsonText($t['name']) . '}');
             if (!isset($res['_meta']) || !is_array($res['_meta'])) $res['_meta'] = array();
-            // the standard road (decision 0257): the receipt as a JWS over the same bytes
+            // the standard road: the receipt as a JWS over the same bytes
             $res['_meta'][Protocol::META_RECEIPT] = $this->signedRoad ? array('time' => $time, 'jws' => Sig::signJWS($this->o['identity'], $body, Sig::TYP_RECEIPT)) : array('time' => $time, 'sig' => $this->o['identity']->sign('receipt', $body));
         }
         if (isset($refOut)) {
@@ -693,12 +700,31 @@ final class Server
         call_user_func($this->o['sessionPut'], $sess->store(), $agent);
     }
 
+    /** The host a signature must be made for: the published endpoint's own, whatever name the request came under. */
+    private function authority($asked)
+    {
+        $u = parse_url((string) ($this->o['endpoint'] ?? ''));
+        if (!is_array($u) || empty($u['host'])) return $asked;
+        $port = (int) ($u['port'] ?? 0);
+        $usual = ($u['scheme'] ?? '') === 'http' ? 80 : 443;
+        return strtolower($u['host']) . ($port && $port !== $usual ? ':' . $port : '');
+    }
+
+    /** §4.0: whether a signed request asks only what anybody may ask unsigned: public tools marked read, tools/list, ping. */
+    private function openRead($plain)
+    {
+        return $this->readOnly($plain, true);
+    }
+
     /** §4.5: whether a sealed request only reads (a tool marked read, a pipeline of them, tools/list, resources, ping). */
-    private function readOnly($plain)
+    private function readOnly($plain, $open = false)
     {
         $r = json_decode($plain, true);
         if (!is_array($r)) return false;
-        $read = function ($name) { $t = $this->tools[(string) $name] ?? null; return $t !== null && !empty($t['meta']['read']); };
+        $read = function ($name) use ($open) {
+            $t = is_string($name) ? ($this->tools[$name] ?? null) : null;
+            return $t !== null && !empty($t['meta']['read']) && (!$open || !empty($t['meta']['public']));
+        };
         switch ((string) ($r['method'] ?? '')) {
             case 'tools/list': case 'resources/list': case 'resources/read': case 'ping':
                 return true;
@@ -707,7 +733,7 @@ final class Server
             case 'dcp/pipeline':
                 $steps = $r['params']['steps'] ?? array();
                 if (!is_array($steps) || !$steps) return false;
-                foreach ($steps as $st) if (!$read($st['name'] ?? '')) return false;
+                foreach ($steps as $st) if (!is_array($st) || !$read($st['name'] ?? '')) return false;
                 return true;
         }
         return false;
@@ -811,9 +837,9 @@ final class Server
         if (!isset($sent->params->hello) || !is_object($sent->params->hello)) return self::err($id, Protocol::E_INVALID_PARAMS, 'bad dcp/hello');
         $raw = Protocol::jsonText($sent->params->hello); // exactly as sent: the signature covers every field
         $h = json_decode($raw, true);
-        $kem = $this->o['kems'][(string) ($h['kid'] ?? '')] ?? null;
+        $kem = $this->o['kems'][self::word($h['kid'] ?? '')] ?? null;
         if (!$kem) return self::err($id, Protocol::E_REFUSED, 'unknown kid');
-        $agent = (string) ($h['agent'] ?? '');
+        $agent = self::word($h['agent'] ?? '');
         if (($wait = $this->limited($agent)) > 0) return self::tooMany($id, $wait); // §4.9
         $a = call_user_func($this->o['agents'], $agent);
         if (!$a) return self::err($id, Protocol::E_REFUSED, 'unknown agent');
@@ -825,7 +851,7 @@ final class Server
             return self::err($id, Protocol::E_REFUSED, 'hello refused');
         }
         // a hello is taken once: a resent one (with its early request) is refused inside the clock window, the clock after
-        if (isset($this->o['seen']) && call_user_func($this->o['seen'], "hello\0" . $agent, (string) ($h['nonce'] ?? ''), 2 * Crypto::MAX_SKEW + 60)) {
+        if (isset($this->o['seen']) && call_user_func($this->o['seen'], "hello\0" . $agent, self::word($h['nonce'] ?? ''), 2 * Crypto::MAX_SKEW + 60)) {
             return self::err($id, Protocol::E_REFUSED, 'hello already used');
         }
         $this->keepSession($sess, $agent);
@@ -875,8 +901,6 @@ final class Server
             if (isset($seen[$sid])) return self::err($id, Protocol::E_INVALID_PARAMS, 'step ids must differ');
             $seen[$sid] = true;
         }
-        $data = array();
-        $out = array();
         // a keyed pipeline keeps its steps' answers in one place, written after each step (so a pipeline cut halfway
         // and sent again runs nothing twice): one row for the whole chain, not one per step (DCP lightness, 2026-12-12:
         // a four-step checkout wrote eight wp_options rows)
@@ -885,12 +909,37 @@ final class Server
         $hash = hash('sha256', Protocol::jsonText($sent->params->steps) . $this->chainPerson($meta->{Protocol::META_IDENTITY} ?? null, $agent));
         $kept = $pkey !== '' ? $this->kept($pkey) : null;
         if (is_array($kept) && ($kept['hash'] ?? '') !== $hash) return self::err($id, Protocol::E_IDEMPOTENCY_CONFLICT, 'this idempotency key was used with another request');
+        // §13.2, as a single keyed call: two copies of one chain that arrive together must not both run its steps
+        $held = $pkey !== '' && isset($this->o['claim']);
+        if ($held) {
+            for ($i = 0; ($mine = call_user_func($this->o['claim'], $pkey, $hash, 120) === true) === false && $i < 60; $i++) usleep(50000);
+            if (!$mine) {
+                $busy = Protocol::answer(Protocol::refused('busy', 'The same request is still running; try again in a moment.', null, array('retryAfter' => 2)));
+                return self::ok($id, array('resultType' => 'complete', 'steps' => array(array('id' => (string) $steps[0]->id, 'result' => $busy))));
+            }
+            $kept = $this->kept($pkey); // what the copy before this one finished
+            if (is_array($kept) && ($kept['hash'] ?? '') !== $hash) {
+                call_user_func($this->o['claim'], $pkey, null);
+                return self::err($id, Protocol::E_IDEMPOTENCY_CONFLICT, 'this idempotency key was used with another request');
+            }
+        }
         if (!is_array($kept)) $kept = array('hash' => $hash, 'steps' => array());
+        try {
+            $out = $this->steps($id, $steps, $meta, $agent, $base, $pkey, $kept);
+        } finally {
+            if ($held) call_user_func($this->o['claim'], $pkey, null);
+        }
+        return self::ok($id, array('resultType' => 'complete', 'steps' => $out));
+    }
+
+    /** The checked steps of one chain, in order; $kept holds what ran before under the chain's key. */
+    private function steps($id, array $steps, $meta, $agent, $base, $pkey, array $kept)
+    {
+        $data = array();
+        $out = array();
         foreach ($steps as $st) {
-            $sid = (string) ($st->id ?? '');
-            $name = (string) ($st->name ?? '');
-            if ($sid === '' || $name === '') return self::err($id, Protocol::E_INVALID_PARAMS, 'a step needs an id and a name');
-            if (array_key_exists($sid, $data)) return self::err($id, Protocol::E_INVALID_PARAMS, 'step ids must differ');
+            $sid = (string) $st->id;
+            $name = (string) $st->name;
             try {
                 $args = self::resolveFrom(isset($st->arguments) ? $st->arguments : new \stdClass(), $data);
             } catch (\Throwable $e) {
@@ -929,7 +978,7 @@ final class Server
             if (($res['structuredContent']['status'] ?? '') !== 'done') break; // needs something, or refused: the agent decides
             $data[$sid] = json_decode(Protocol::jsonText($res['structuredContent']['data'] ?? null), false);
         }
-        return self::ok($id, array('resultType' => 'complete', 'steps' => $out));
+        return $out;
     }
 
     /** Replaces every {"$from", "path"} (decoded as objects) by the value it names in an earlier step's data. */
@@ -942,15 +991,15 @@ final class Server
         if (is_object($v)) {
             $keys = array_keys(get_object_vars($v));
             if (count($keys) === 2 && isset($v->{'$from'}, $v->path) && is_string($v->{'$from'}) && is_string($v->path)) {
-                if (!array_key_exists($v->{'$from'}, $data)) throw new \RuntimeException('dcp: step "' . $v->{'$from'} . '" has no result to read');
+                if (!array_key_exists($v->{'$from'}, $data)) throw new \RuntimeException('dcp: it reads from a step that has no result');
                 $cur = $data[$v->{'$from'}];
                 if ($v->path !== '') {
-                    if ($v->path[0] !== '/') throw new \RuntimeException('dcp: nothing at "' . $v->path . '"');
+                    if ($v->path[0] !== '/') throw new \RuntimeException('dcp: the path it reads must start with a slash');
                     foreach (explode('/', substr($v->path, 1)) as $tok) {
                         $tok = str_replace(array('~1', '~0'), array('/', '~'), $tok);
                         if (is_object($cur) && property_exists($cur, $tok)) $cur = $cur->{$tok};
                         elseif (is_array($cur) && ctype_digit($tok) && array_key_exists((int) $tok, $cur)) $cur = $cur[(int) $tok];
-                        else throw new \RuntimeException('dcp: nothing at "' . $v->path . '" in step "' . $v->{'$from'} . '"');
+                        else throw new \RuntimeException('dcp: there is nothing at the path it reads');
                     }
                 }
                 return $cur;

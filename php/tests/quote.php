@@ -1,7 +1,7 @@
 <?php
 // §9.3: a quote the PHP business sealed: the agent checks its signature, the business its mac and expiry.
 require __DIR__ . '/../vendor/autoload.php';
-foreach (array('Canon', 'Crypto', 'Server') as $f) require_once __DIR__ . "/../src/$f.php";
+foreach (array('Canon', 'Crypto', 'FileTicketKeys', 'Server') as $f) require_once __DIR__ . "/../src/$f.php";
 use SefidDev\OpenAction\{Canon, FileTicketKeys, Identity, KemKey, Protocol, Server};
 $dir = sys_get_temp_dir() . '/dcp-quote-' . getmypid();
 $mk = function () use ($dir) { return new Server(array('name' => 'shop', 'endpoint' => 'https://shop.example/oa', 'host' => 'shop.example', 'identity' => Identity::generate(false), 'signKid' => 's1', 'kems' => array('k1' => KemKey::generate(false)), 'agents' => function () { return null; }, 'tools' => array(), 'ticketKeys' => new FileTicketKeys($dir . '-' . mt_rand()))); };

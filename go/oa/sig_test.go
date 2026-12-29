@@ -123,7 +123,7 @@ func TestSignedRoadRefusals(t *testing.T) {
 	if code, _ := status(t, req); code != http.StatusUnauthorized {
 		t.Fatalf("a swapped Signature-Agent answered %d", code)
 	}
-	// a read may be sent again: its answer goes to the same agent
+	// what anybody may ask unsigned may be sent again: its answer is nobody's secret
 	read := callBody("products.search", `{"q":"x"}`)
 	req = signedRequest(t, w, agent, url, read)
 	copyReq, _ := http.NewRequest(http.MethodPost, w.site.Endpoint.String(), bytes.NewReader(read))

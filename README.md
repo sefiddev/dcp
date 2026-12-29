@@ -147,8 +147,8 @@ DCP uses standards that others use too, and puts them together. The parts are we
 | Where the keys are | the party's own document, as JWKs (RFC 7517, 8037) named by RFC 7638 thumbprints |
 | The person's identity, the quote, the receipt, a piece of news | JWS (RFC 7515), EdDSA, a `typ` for each |
 
-- **Repeats.** A write is refused the second time its signature is seen. A signed read may be answered again within its 60 seconds, so someone who can read the traffic (a proxy that ends TLS) can repeat a read in that time; it cannot change one, or make a new one.
-- **What a store keeps.** No session per agent on this road. It does keep: the key of each agent it accepts, the signatures of writes for 60 seconds, the answers of keyed calls for at least 24 hours, and who asked to be told what.
+- **Repeats.** A signature is good once, for a read about a person as for a write. Only what anybody may ask unsigned (public product reads) is answered again.
+- **What a store keeps.** No session per agent on this road. It does keep: the key of each agent it accepts, the signatures it has taken for 130 seconds, the answers of keyed calls for at least 24 hours, and who asked to be told what.
 - **What an accepted agent is trusted with.** It says which person it acts for, and signs that. A store that wants its own proof of a sign-in can ask for one ([§4.7.2](spec/dcp-1.0.md#472-a-businesss-proof-of-its-own-sign-in-optional-2026-12-20)).
 - **What this does not protect against.** A store's or an agent's server that was broken into, since it holds its own key; and someone in the middle at the very first contact, when the key is learned over TLS alone.
 - **Addresses given by strangers** are fetched and written to only over https, with no redirect, and never at a private address, checked on the connection itself.
@@ -161,7 +161,7 @@ Found a hole? [`SECURITY.md`](SECURITY.md).
 ```bash
 cd go && go vet ./... && go test ./...                      # add -race if you have the memory
 cd ts && bun install && bun test && bunx tsc --noEmit
-cd php && composer install && php tests/sig.php && php tests/vectors.php && php tests/vectors9421.php && php tests/client.php
+cd php && composer install && php tests/sig.php && php tests/signedroad.php && php tests/vectors.php && php tests/vectors9421.php && php tests/client.php
 cd go && go test -tags interop ./oa                         # Go against the TypeScript and PHP stores, after the two installs
 cd bridge && go test ./...
 ```

@@ -230,7 +230,7 @@ final class Identity
         return new PublicIdentity(Crypto::SIGN_HYBRID, $ed, $this->ml()['verificationKey']->bytes());
     }
 
-    /** The Ed25519 public half, without making the ML-DSA key (decision 0257: the standard road signs with Ed25519). */
+    /** The Ed25519 public half, without making the ML-DSA key: the standard road signs with Ed25519. */
     public function ed25519Public()
     {
         return sodium_crypto_sign_publickey($this->ed);
@@ -288,7 +288,7 @@ final class PublicIdentity
         return Crypto::b64($this->ed . ($this->ml === null ? '' : $this->ml));
     }
 
-    /** The Ed25519 half (decision 0257). */
+    /** The Ed25519 half. */
     public function ed25519()
     {
         return $this->ed;
@@ -448,40 +448,6 @@ interface TicketKeys
 {
     /** @return string|null the 32-byte key */
     public function get($hour, $create);
-}
-
-/**
- * Keys as one file per hour in a directory only this business can read (created with an exclusive open, so the
- * first writer wins). Never point it at a temporary directory shared with other sites.
- */
-final class FileTicketKeys implements TicketKeys
-{
-    private $dir;
-
-    public function __construct($dir)
-    {
-        $this->dir = rtrim((string) $dir, '/');
-    }
-
-    public function get($hour, $create)
-    {
-        $f = $this->dir . '/t' . (int) $hour . '.key';
-        $k = @file_get_contents($f);
-        if (is_string($k) && strlen($k) === 32) return $k;
-        if (!$create) return null;
-        if (!is_dir($this->dir)) @mkdir($this->dir, 0700, true);
-        $h = @fopen($f, 'x');
-        if ($h !== false) {
-            fwrite($h, random_bytes(32));
-            fclose($h);
-            @chmod($f, 0600);
-            foreach ((array) glob($this->dir . '/t*.key') as $old) {
-                if ((int) substr(basename($old), 1) <= (int) $hour - Tickets::KEY_HOURS) @unlink($old);
-            }
-        }
-        $k = @file_get_contents($f);
-        return is_string($k) && strlen($k) === 32 ? $k : null;
-    }
 }
 
 /**

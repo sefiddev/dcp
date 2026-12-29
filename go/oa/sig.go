@@ -8,6 +8,7 @@ package oa
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dunglas/httpsfv"
 	httpsig "github.com/remitly-oss/httpsig-go"
 	"github.com/sefiddev/dcp/go/oacrypto"
 )
@@ -30,8 +32,13 @@ const SigTag = "dcp"
 // HeaderSignatureAgent carries the caller's discovery URL, quoted as RFC 8941 asks (Web Bot Auth's header).
 const HeaderSignatureAgent = "Signature-Agent"
 
-// SigWindow is how long a signature is good for, and how long a write's signature is remembered.
+// SigWindow is how long a signature is good for.
 const SigWindow = 60 * time.Second
+
+// SigKeep is how long a used signature is remembered: longer than one can still pass, which is its window after a
+// clock that may run a minute ahead, and the skew. Kept for the window alone, a signature made by a clock ten seconds
+// ahead passed a second time once its record was gone.
+const SigKeep = 2*SigWindow + 10*time.Second
 
 // sigFields are what every DCP signature covers: the method, the host, the path, the body through Content-Digest
 // (RFC 9530), and who signs.
@@ -119,6 +126,30 @@ func VerifyRequest(ctx context.Context, r *http.Request, body []byte, path strin
 	if !res.Verified {
 		return "", "", errors.New("open action: signature not verified")
 	}
-	sum := sha256.Sum256([]byte(r.Header.Get("Signature")))
+	raw, err := signatureBytes(r.Header)
+	if err != nil {
+		return "", "", err
+	}
+	sum := sha256.Sum256(raw)
 	return signer, hex.EncodeToString(sum[:16]), nil
+}
+
+// signatureBytes gives the bytes of our own signature. The replay record is made from these and never from the header's
+// text: base64's unused bits, a parameter or another signature beside ours change the text and leave the signature as
+// valid as it was, so each spelling would have passed as a new one.
+func signatureBytes(h http.Header) ([]byte, error) {
+	d, err := httpsfv.UnmarshalDictionary(h.Values("Signature"))
+	if err != nil {
+		return nil, errors.New("open action: bad Signature")
+	}
+	m, _ := d.Get(httpsig.DefaultSignatureLabel)
+	it, ok := m.(httpsfv.Item)
+	if !ok {
+		return nil, errors.New("open action: no " + httpsig.DefaultSignatureLabel + " signature")
+	}
+	raw, ok := it.Value.([]byte)
+	if !ok || len(raw) != ed25519.SignatureSize {
+		return nil, errors.New("open action: bad Signature")
+	}
+	return raw, nil
 }
